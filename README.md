@@ -2,7 +2,7 @@
 
 ![Version](https://img.shields.io/badge/version-0.1.0-ff6500) ![Platform](https://img.shields.io/badge/Windows-x64-2672ec) ![License](https://img.shields.io/badge/license-MIT-438759) ![Local build](https://img.shields.io/badge/local_build-verified-438759)
 
-A native SoundCloud player for Windows, built in Rust. This independent project is not affiliated with or endorsed by SoundCloud.
+A native SoundCloud player for Windows, built in Rust.
 
 Неофициальный нативный десктопный клиент SoundCloud для Windows, написанный на Rust. Без Electron и браузерной оболочки: интерфейс рисуется через `egui` с нативными рендерерами Direct3D 11 / OpenGL / Vulkan, звук — через `rodio`, сеть — через `reqwest`. Поставляется одним переносимым исполняемым файлом.
 
@@ -125,3 +125,7 @@ A native SoundCloud player for Windows, built in Rust. This independent project 
 ## Лицензия
 
 Исходный код проекта — [MIT](LICENSE). См. также [лицензии шрифтов и зависимостей](THIRD_PARTY_LICENSES.md).
+
+---
+
+This independent project is not affiliated with or endorsed by SoundCloud.
