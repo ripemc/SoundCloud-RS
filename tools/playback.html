@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoundCloud RS · Память при воспроизведении</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;background:#101012;color:#f5f5f6;max-width:1080px;padding:4vw;font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+small{color:#ff8946;font-weight:650;letter-spacing:1.6px}h1{font-size:clamp(24px,4vw,36px);line-height:1.2;margin:.5em 0}
+p,footer{color:#b9b9c5;max-width:80ch}section{display:flex;flex-wrap:wrap;gap:14px 36px;margin:2em 0 1em}
+label{cursor:pointer;font-size:14px}label b{display:block;font-size:21px}input{accent-color:#ff772f}
+canvas{width:100%;height:330px;display:block;touch-action:pan-y}#time{width:100%;margin:1em 0}output{color:#ff975c}
+div{overflow:auto}table{width:100%;font-size:14px;border-collapse:collapse;white-space:nowrap;margin:1.4em 0}th,td{border-bottom:1px solid #303036;padding:11px 9px;text-align:right}th:first-child{text-align:left}thead{color:#b9b9c5}footer{font-size:14px}
+</style>
+<small>SOUNDCLOUD RS &nbsp; / &nbsp; ПРОФИЛЬ ПАМЯТИ</small>
+<h1>Память при воспроизведении</h1>
+<p id="intro"></p>
+<section id="labels"></section>
+<canvas id="chart" aria-label="График памяти основного процесса в МиБ"></canvas>
+<input type="range" min="0" id="time" aria-label="Время воспроизведения"><output id="value"></output>
+<p>Пунктир отмечает переходы между треками. Выберите показатели над графиком или передвиньте ползунок для просмотра отдельной секунды.</p>
+<div><table><thead><tr><th>МиБ</th><th>Мин.</th><th>Медиана</th><th>Макс.</th><th>Первая минута</th><th>Последняя минута</th></tr></thead>
+<tbody>@TABLE@</tbody></table></div>
+<footer>В таблице исключены первые пять секунд запуска. Крайние столбцы показывают медианы первых и последних 60 отсчётов. Рабочий набор уже включает частную ОЗУ. Private commit — объём частной памяти, под которую Windows гарантирует место. Счётчик Rust показывает объём действующих выделений, проходящих через глобальный аллокатор приложения. Эти величины нельзя складывать.</footer>
+<script>
+const data=@DATA@,changes=@CHANGES@;
+const names=['Частная ОЗУ','Рабочий набор','Private commit','Выделения Rust'],colors=['#ff803e','#77cdfa','#c8a9ff','#80deb4'];
+const byId=id=>document.getElementById(id),canvas=byId('chart'),t=byId('time'),last=data.at(-1)[0];
+const clock=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+byId('intro').textContent=clock(last)+' воспроизведения · '+changes.length+' переключений · @CPU@% одного логического ядра в среднем. Самый длинный интервал между записями составил @GAP@ с. Число отсчётов без продвижения внутри трека — @STALLED@.';
+t.max=data.length-1;t.value=t.max;
+const boxes=names.map((name,i)=>{
+ const l=document.createElement('label'),b=document.createElement('input'),v=document.createElement('b');
+ b.type='checkbox';b.checked=true;b.style.accentColor=colors[i];v.style.color=colors[i];
+ l.append(b,' '+name,v);byId('labels').append(l);b.onchange=draw;return [b,v];
+});
+function draw(){
+ const w=canvas.clientWidth,h=canvas.clientHeight,r=devicePixelRatio,c=canvas.getContext('2d');
+ canvas.width=w*r;canvas.height=h*r;c.scale(r,r);
+ const choice=data[+t.value],x=s=>42+(w-68)*s/Math.max(1,last);
+ let max=1;
+ boxes.forEach(([b,v],i)=>{
+    v.textContent=choice[i+1].toFixed(2).replace('.',',')+' МиБ';
+    if(b.checked)for(const d of data)max=Math.max(max,d[i+1]);
+ });
+ const step=max>60?25:max>20?5:max>6?2:1,top=Math.ceil(max/step)*step;
+ const y=n=>h-34-(h-54)*n/top;
+ c.font='12px system-ui';c.fillStyle='#b9b9c5';c.textAlign='right';
+ for(let i=0;i<=top;i+=step){c.fillText(i,34,y(i)+4);c.fillStyle='#323238';c.fillRect(42,y(i),w-68,1);c.fillStyle='#b9b9c5';}
+ c.textAlign='center';const count=w>620?6:3;
+ for(let j=0;j<=count;j++){const s=Math.round(last*j/count);c.fillText(clock(s),x(s),h-7);}
+ c.setLineDash([3,5]);c.strokeStyle='#696975';
+ for(const s of changes){c.beginPath();c.moveTo(x(s),20);c.lineTo(x(s),h-34);c.stroke();}
+ c.setLineDash([]);c.fillStyle='#858596';c.fillRect(x(choice[0]),20,1,h-54);
+ boxes.forEach(([b],i)=>{if(!b.checked)return;c.lineWidth=1.6;c.strokeStyle=colors[i];c.beginPath();
+ for(const d of data)c.lineTo(x(d[0]),y(d[i+1]));c.stroke();
+ c.fillStyle=colors[i];c.beginPath();c.arc(x(choice[0]),y(choice[i+1]),4,0,Math.PI*2);c.fill();});
+ byId('value').textContent=clock(choice[0])+' / '+clock(last);
+}
+canvas.onpointermove=e=>{const target=last*(e.offsetX-42)/(canvas.clientWidth-68);let i=data.findIndex(d=>d[0]>=target);t.value=i<0?t.max:i;draw()};
+t.oninput=draw;window.onresize=draw;draw();
+</script></html>
