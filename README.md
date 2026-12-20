@@ -2,9 +2,11 @@
 
 ![Version](https://img.shields.io/badge/version-0.1.0-ff6500) ![Platform](https://img.shields.io/badge/Windows-x64-2672ec) ![License](https://img.shields.io/badge/license-MIT-438759) ![Local build](https://img.shields.io/badge/local_build-verified-438759)
 
-A native SoundCloud player for Windows, built in Rust.
+**SoundCloud RS создан, чтобы было проще слушать SoundCloud в России.** В плеер встроены **обход DPI** и **туннель Cloudflare WARP**. Оба включены по умолчанию и работают только для трафика плеера. Устанавливать отдельное приложение WARP не нужно.
 
-Неофициальный нативный десктопный клиент SoundCloud для Windows, написанный на Rust. Без Electron и браузерной оболочки: интерфейс рисуется через `egui` с нативными рендерерами Direct3D 11 / OpenGL / Vulkan, звук — через `rodio`, сеть — через `reqwest`. Поставляется одним переносимым исполняемым файлом.
+A native Windows player designed to make SoundCloud easier to use in Russia, with built-in DPI bypass and Cloudflare WARP.
+
+SoundCloud RS — неофициальный клиент для Windows на Rust. Плеер распространяется одним переносимым EXE-файлом и работает без Electron.
 
 ![Главная страница без авторизации](docs/home.png)
 
@@ -55,7 +57,7 @@ A native SoundCloud player for Windows, built in Rust.
 
 - Встроенное окно входа SoundCloud (WebView2), вставка `oauth_token`/Cookie и экспериментальный вход через внешний браузер с собственной регистрацией OAuth.
 - Сессия и WARP-данные шифруются Windows DPAPI; телеметрии и аналитики нет.
-- Встроенный Cloudflare WARP (userspace WireGuard + smoltcp) и локальный loopback-прокси для сетевой совместимости DPI; при недоступности WARP используется прямой путь.
+- В настройках доступны «Обход DPI для SoundCloud» и «Туннель WARP (Cloudflare)». Для работы WARP нужен включённый обход DPI. Если туннель недоступен, плеер пробует подключиться напрямую. После изменения настроек перезапустите плеер.
 - Проверка ключевых узлов SoundCloud/DataDome/CDN (`--net-check` и окно проверки подключения), доверенные хосты и зеркала обложек `i1`–`i4`.
 
 ## Версии
