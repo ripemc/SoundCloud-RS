@@ -48,7 +48,7 @@ impl App {
             .subscriptions
             .rate_limited_until
             .is_some_and(|t| t > Instant::now());
-        let now = auth::now_unix();
+        let now = crate::auth::now_unix();
         let mut badge_hovered = None;
         let mut badge_clicked = None;
         let mut popup_anchor = None;

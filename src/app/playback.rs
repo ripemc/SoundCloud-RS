@@ -286,3 +286,31 @@ impl App {
         }
     }
 }
+
+impl App {
+    pub(super) fn current_is(&self, id: u64) -> bool {
+        self.player.track.as_ref().is_some_and(|t| t.id == id)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PlaybackGeneration(u64);
+impl PlaybackGeneration {
+    pub(super) fn advance(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(1);
+        self.0
+    }
+    pub(super) fn current(&self, id: u64) -> bool {
+        self.0 == id
+    }
+}
+#[test]
+fn radio_is_invalidated_by_later_playback() {
+    let mut g = PlaybackGeneration::default();
+    let a = g.advance();
+    let b = g.advance();
+    assert!(!g.current(a));
+    assert!(g.current(b));
+    g.advance();
+    assert!(!g.current(b));
+}
