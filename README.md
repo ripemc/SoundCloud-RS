@@ -2,11 +2,11 @@
 
 ![Version](https://img.shields.io/badge/version-0.1.0-ff6500) ![Platform](https://img.shields.io/badge/Windows-x64-2672ec) ![License](https://img.shields.io/badge/license-MIT-438759) ![Local build](https://img.shields.io/badge/local_build-verified-438759)
 
-**SoundCloud RS создан, чтобы было проще слушать SoundCloud в России.** В плеер встроены **обход DPI** и **туннель Cloudflare WARP**. Оба включены по умолчанию и работают только для трафика плеера. Устанавливать отдельное приложение WARP не нужно.
+**SoundCloud RS создан для удобного использования SoundCloud в России.** В плеер встроены **обход DPI** и **туннель Cloudflare WARP**. Оба включены по умолчанию и работают только для трафика плеера. Устанавливать отдельные приложения не нужно.
 
 A native Windows player designed to make SoundCloud easier to use in Russia, with built-in DPI bypass and Cloudflare WARP.
 
-SoundCloud RS — неофициальный клиент для Windows на Rust. Плеер распространяется одним переносимым EXE-файлом и работает без Electron.
+SoundCloud RS — неофициальный клиент для Windows написанный на Rust, полностью без использования Electron, авторизация на WebView2. Плеер полностью портативный, один исполняемый EXE-файл.
 
 ![Главная страница без авторизации](docs/home.png)
 
@@ -14,7 +14,8 @@ SoundCloud RS — неофициальный клиент для Windows на Ru
 
 ## Быстрый старт
 
-Скачайте архив Windows x64 из раздела Releases, распакуйте и запустите `soundcloud-rs.exe`. Для проверки файла выполните `Get-FileHash .\SoundCloudRS-0.1.0-win64.zip -Algorithm SHA256` и сравните результат с SHA256SUMS.txt из того же релиза. Сборка не подписана Authenticode.
+Скачайте архив Windows x64 из раздела Releases, распакуйте и запустите `soundcloud-rs.exe`.
+Для проверки файла можно использовать `Get-FileHash .\SoundCloudRS-0.1.0-win64.zip -Algorithm SHA256`, сравните результат с SHA256SUMS.txt из того же релиза. Сборка не подписана Authenticode.
 
 | Компонент | Требования |
 | --- | --- |
