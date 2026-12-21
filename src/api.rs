@@ -212,12 +212,19 @@ fn datadome_from_set_cookie(raw: &str) -> Option<String> {
     (!val.is_empty()).then(|| val.to_owned())
 }
 
+// Snapshots share only the profile for their own token. A token change
+// atomically detaches both values, including any in-flight /me request.
+#[derive(Clone, Default)]
+struct Identity {
+    token: Option<Arc<str>>,
+    profile: Arc<tokio::sync::OnceCell<Me>>,
+}
+
 #[derive(Clone)]
 pub struct ApiClient {
     http: Client,
     client_id: Arc<RwLock<String>>,
-    token: Arc<RwLock<Option<String>>>,
-    me_id: Arc<RwLock<Option<u64>>>,
+    identity: Arc<RwLock<Identity>>,
     fast_like: Arc<RwLock<Option<FastLikeSession>>>,
     fast_like_file: Arc<RwLock<Option<PathBuf>>>,
     proxy_url: Option<String>,
@@ -256,8 +263,7 @@ impl ApiClient {
         Ok(Self {
             http,
             client_id: Arc::new(RwLock::new(client_id)),
-            token: Arc::new(RwLock::new(None)),
-            me_id: Arc::new(RwLock::new(None)),
+            identity: Default::default(),
             fast_like: Arc::new(RwLock::new(None)),
             fast_like_file: Arc::new(RwLock::new(None)),
             proxy_url,
@@ -293,24 +299,30 @@ impl ApiClient {
     }
 
     pub fn token(&self) -> Option<String> {
-        self.token.read().ok().and_then(|g| g.clone())
+        self.identity
+            .read()
+            .ok()?
+            .token
+            .as_deref()
+            .map(str::to_owned)
     }
 
     pub fn session_snapshot(&self) -> Self {
         Self {
-            token: Arc::new(RwLock::new(self.token())),
-            me_id: Arc::new(RwLock::new(self.me_id.read().ok().and_then(|id| *id))),
+            identity: Arc::new(RwLock::new(
+                self.identity.read().map(|g| g.clone()).unwrap_or_default(),
+            )),
             ..self.clone()
         }
     }
 
     pub fn set_token(&self, token: Option<String>) {
         let cleared = token.is_none();
-        if let Ok(mut guard) = self.token.write() {
-            *guard = token;
-        }
-        if let Ok(mut id) = self.me_id.write() {
-            *id = None;
+        if let Ok(mut identity) = self.identity.write() {
+            *identity = Identity {
+                token: token.map(Arc::from),
+                ..Default::default()
+            };
         }
         if cleared {
             self.clear_fast_like();
@@ -457,15 +469,28 @@ impl ApiClient {
         Ok(true)
     }
 
+    pub(crate) async fn shared_profile(&self) -> Result<Me> {
+        // Freeze the token before awaiting so a concurrent logout cannot
+        // put the next account's data into an older snapshot.
+        let snapshot = self.session_snapshot();
+        let profile = snapshot
+            .identity
+            .read()
+            .map_err(|_| anyhow!("Profile unavailable"))?
+            .profile
+            .clone();
+        profile.get_or_try_init(|| snapshot.me()).await.cloned()
+    }
     pub(crate) async fn current_user_id(&self) -> Result<u64> {
-        if let Some(id) = self.me_id.read().ok().and_then(|x| *x) {
+        if let Some(id) = self
+            .identity
+            .read()
+            .ok()
+            .and_then(|g| g.profile.get().map(|me| me.id))
+        {
             return Ok(id);
         }
-        let me = self.me().await?;
-        if let Ok(mut slot) = self.me_id.write() {
-            *slot = Some(me.id);
-        }
-        Ok(me.id)
+        Ok(self.shared_profile().await?.id)
     }
 
     pub async fn search_tracks(
@@ -1159,4 +1184,34 @@ fn response_limit_includes_chunked_bodies() {
             }
         });
     server.join().unwrap();
+}
+
+#[tokio::test]
+async fn snapshots_share_profile_only_inside_one_login() {
+    let api = ApiClient::new("test".into(), false, None).unwrap();
+    api.set_token(Some("a".into()));
+    let first = api.session_snapshot();
+    let second = api.session_snapshot();
+    let cache = first.identity.read().unwrap().profile.clone();
+    cache
+        .set(Me {
+            id: 101,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(second.current_user_id().await.unwrap(), 101);
+    assert_eq!(api.shared_profile().await.unwrap().id, 101);
+    api.set_token(Some("b".into()));
+    let next = api.identity.read().unwrap().profile.clone();
+    assert!(next.get().is_none());
+    next.set(Me {
+        id: 202,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(first.shared_profile().await.unwrap().id, 101);
+    assert_eq!(api.current_user_id().await.unwrap(), 202);
+    api.set_token(None);
+    assert!(api.identity.read().unwrap().profile.get().is_none());
+    assert_eq!(first.token().as_deref(), Some("a"));
 }

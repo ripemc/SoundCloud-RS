@@ -119,13 +119,12 @@ impl App {
             crate::bench::sample("media");
             return app;
         }
-        if app.session.is_some() {
-            if app.session.as_ref().is_some_and(|s| s.needs_refresh()) {
+        if let Some(session) = &app.session {
+            if session.needs_refresh() {
                 app.refreshing = true;
-                let s = app.session.clone().unwrap();
-                app.backend.refresh(s, client_id.clone());
+                app.backend.refresh(session.clone(), client_id.clone());
             } else {
-                app.backend.me();
+                app.backend.me(false);
             }
         }
 

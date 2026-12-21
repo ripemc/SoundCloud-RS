@@ -481,7 +481,7 @@ impl App {
                                 .clicked()
                             {
                                 self.images.retry_failed();
-                                self.load_home(true);
+                                self.refresh_home();
                             }
                             if ui
                                 .link(RichText::new("Все треки").size(12.).color(theme::MUTED))
@@ -506,7 +506,7 @@ impl App {
                             if let Some(error) = &page.error {
                                 ui.label(error);
                                 if ui.link("Повторить").clicked() {
-                                    self.load_home(true);
+                                    self.refresh_home();
                                 }
                             } else {
                                 ui.label("Треков пока нет");

@@ -430,6 +430,9 @@ impl App {
                     self.follow_view = None;
                     self.user_view = None;
                     self.track_view = None;
+                    if self.me.is_none() {
+                        self.backend.me(false);
+                    }
                     self.toast("Вы вошли в SoundCloud", ToastKind::Ok);
                     self.route = Route::Home;
                     self.load_home(true);
@@ -460,7 +463,7 @@ impl App {
                                 );
                             }
                             self.session = Some(s);
-                            self.backend.me();
+                            self.backend.me(false);
                             self.subscriptions = SubscriptionsState::default();
                             self.load_followings();
                             match self.route.clone() {

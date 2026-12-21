@@ -367,11 +367,16 @@ impl Backend {
         self.search_tasks[2] = Some(task.abort_handle());
     }
 
-    pub fn me(&self) {
+    pub fn me(&self, refresh: bool) {
         let api = self.api.session_snapshot();
         let tx = self.sink.clone();
         self.rt.spawn(async move {
-            let result = api.me().await.map_err(|e| human_error(&e));
+            let result = if refresh {
+                api.me().await
+            } else {
+                api.shared_profile().await
+            }
+            .map_err(|e| human_error(&e));
             tx.send(AppEvent::Me(result));
         });
     }

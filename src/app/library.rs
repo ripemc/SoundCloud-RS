@@ -2,6 +2,13 @@
 use super::*;
 
 impl App {
+    pub(super) fn refresh_home(&mut self) {
+        if self.session.is_some() {
+            self.backend.me(true);
+        }
+        self.load_home(true);
+    }
+
     pub(super) fn load_home(&mut self, force: bool) {
         if self.home.popular.loaded && !force {
             return;
@@ -31,7 +38,6 @@ impl App {
                 self.playlists.begin();
                 self.backend.my_playlists(false, None);
             }
-            self.backend.me();
         }
     }
 
