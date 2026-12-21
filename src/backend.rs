@@ -31,6 +31,35 @@ impl EventSink {
     }
 }
 
+// Home uses the first entry immediately. Reuse a complete list without a second HTTP call.
+fn complete_preview(p: &Playlist) -> bool {
+    !p.tracks.is_empty()
+        && p.tracks.len() <= 64
+        && p.track_count == Some(p.tracks.len() as u64)
+        && !p.tracks.iter().any(Track::is_placeholder)
+}
+#[test]
+fn preview_requires_all_rows_and_has_a_budget() {
+    let mut p = Playlist {
+        tracks: vec![
+            Track {
+                title: "a".into(),
+                ..Default::default()
+            };
+            64
+        ],
+        track_count: Some(64),
+        ..Default::default()
+    };
+    assert!(complete_preview(&p));
+    p.tracks[0] = Track::default();
+    assert!(!complete_preview(&p));
+    p.tracks[0] = p.tracks[1].clone();
+    p.track_count = Some(65);
+    assert!(!complete_preview(&p));
+    p.tracks.push(p.tracks[0].clone());
+    assert!(!complete_preview(&p));
+}
 // Library tiles only need metadata. Keep small, complete inline lists for instant previews.
 fn compact_library_item(p: &mut Playlist) {
     if p.tracks.is_empty() {
@@ -84,6 +113,8 @@ pub enum AppEvent {
         append: bool,
         result: Result<Collection<Track>, String>,
     },
+    ProfileChange(u64, bool, Result<User, String>),
+    PlaylistDeleted(u64, Result<(), String>),
     PlaylistSaved(Result<(u64, Option<String>), String>),
     Popular {
         seq: u64,
@@ -141,6 +172,7 @@ pub enum AppEvent {
         ids: Option<Vec<u64>>,
     },
     Playlist(u64, bool, Result<Playlist, String>),
+    TailFailed(u64),
     QueueTail(u64, Vec<Track>),
     TrackReady {
         id: u64,
@@ -333,7 +365,12 @@ impl Backend {
                 .search_playlists(&q, 8, next_ref)
                 .await
                 .map(|mut page| {
-                    page.collection.iter_mut().for_each(compact_library_item);
+                    for (i, p) in page.collection.iter_mut().enumerate() {
+                        if !append && i == 0 && complete_preview(p) {
+                            continue;
+                        }
+                        compact_library_item(p);
+                    }
                     page
                 })
                 .map_err(|e| human_error(&e));
@@ -393,6 +430,33 @@ impl Backend {
         });
     }
 
+    pub fn profile(&self, id: u64, change: Option<crate::profile::Edit>) {
+        let api = self.api.session_snapshot();
+        let tx = self.sink.clone();
+        self.rt.spawn(async move {
+            let save = change.is_some();
+            let result = match change {
+                Some(edit) => api.save_profile(id, edit).await,
+                None => api.own_profile(id).await,
+            };
+            tx.send(AppEvent::ProfileChange(
+                id,
+                save,
+                result.map_err(|e| human_error(&e)),
+            ));
+        });
+    }
+    pub fn delete_playlist(&self, id: u64, title: String) {
+        let api = self.api.session_snapshot();
+        let tx = self.sink.clone();
+        self.rt.spawn(async move {
+            let result = api
+                .delete_playlist(id, &title)
+                .await
+                .map_err(|e| human_error(&e));
+            tx.send(AppEvent::PlaylistDeleted(id, result));
+        });
+    }
     pub fn save_playlist(&self, op: crate::playlist::Change, cover: Option<std::path::PathBuf>) {
         let api = self.api.session_snapshot();
         let tx = self.sink.clone();
@@ -467,7 +531,10 @@ impl Backend {
             let mut remaining = tracks.into_iter();
             while !remaining.as_slice().is_empty() {
                 let mut chunk: Vec<_> = remaining.by_ref().take(50).collect();
-                api.hydrate_tracks(&mut chunk).await;
+                if api.hydrate_tracks(&mut chunk).await.is_err() {
+                    tx.send(AppEvent::TailFailed(seq));
+                    break;
+                }
                 chunk.retain(Track::is_playable);
                 if !chunk.is_empty() {
                     tx.send(AppEvent::QueueTail(seq, chunk));

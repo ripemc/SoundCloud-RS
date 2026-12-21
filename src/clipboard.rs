@@ -13,8 +13,6 @@ type Handle = *mut c_void;
 
 const CF_UNICODETEXT: u32 = 13;
 const GMEM_MOVEABLE: u32 = 0x0002;
-const VK_CONTROL: i32 = 0x11;
-const VK_V: i32 = 0x56;
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -23,7 +21,6 @@ unsafe extern "system" {
     fn EmptyClipboard() -> i32;
     fn GetClipboardData(format: u32) -> Handle;
     fn SetClipboardData(format: u32, mem: Handle) -> Handle;
-    fn GetAsyncKeyState(key: i32) -> i16;
 }
 
 #[link(name = "kernel32")]
@@ -74,13 +71,5 @@ pub fn set_text(text: &str) {
             }
         }
         CloseClipboard();
-    }
-}
-
-/// True once after Ctrl+V was pressed, even if egui swallowed the key event.
-pub fn paste_shortcut_pressed() -> bool {
-    unsafe {
-        (GetAsyncKeyState(VK_CONTROL) as u16 & 0x0001) != 0
-            && (GetAsyncKeyState(VK_V) as u16 & 0x0001) != 0
     }
 }

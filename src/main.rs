@@ -27,6 +27,7 @@ mod model;
 mod netcheck;
 mod paths;
 mod playlist;
+mod profile;
 mod secure;
 mod shell;
 mod smtc;

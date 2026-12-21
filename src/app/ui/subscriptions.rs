@@ -42,6 +42,15 @@ impl App {
         if !batch.is_empty() {
             self.backend.subscription_releases(batch);
         }
+        let now = Instant::now();
+        if let Some(deadline) = self
+            .subscriptions
+            .rate_limited_until
+            .filter(|t| *t > now)
+            .or(self.subscriptions.next_scan.filter(|t| *t > now))
+        {
+            ui.ctx().request_repaint_after(deadline - now);
+        }
         let loading_users = self.subscriptions.loading;
         let loading_rel = !self.subscriptions.in_flight.is_empty();
         let limited = self
@@ -81,9 +90,12 @@ impl App {
                         );
                     } else if !self.subscriptions.failed.is_empty() {
                         ui.label(
-                            RichText::new("Часть релизов недоступна")
-                                .size(11.)
-                                .color(theme::MUTED),
+                            RichText::new(format!(
+                                "Повторим проверку · {}",
+                                self.subscriptions.failed.len()
+                            ))
+                            .size(11.)
+                            .color(theme::MUTED),
                         );
                     }
                     if loading_users || loading_rel {

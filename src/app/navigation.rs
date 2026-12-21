@@ -90,6 +90,7 @@ impl App {
             return;
         }
         match name {
+            "hotkeys" => self.open_keys(),
             "settings" => {
                 self.settings_open = true;
                 self.backend.cache_size(false);

@@ -3,25 +3,10 @@ use super::*;
 
 impl App {
     pub(super) fn clipboard_input(&self, ctx: &egui::Context) {
-        // Poll the physical Ctrl+V state every frame (this also consumes the
-        // one-shot "pressed" bit). egui-winit swallows Ctrl+V even when its own
-        // clipboard read fails, so we handle the shortcut ourselves.
-        let shortcut_paste = crate::clipboard::paste_shortcut_pressed();
-        let focused = ctx.input(|i| i.focused);
-        if focused && shortcut_paste {
-            let has_paste =
-                ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
-            if !has_paste {
-                if let Some(text) = crate::clipboard::get_text() {
-                    ctx.input_mut(|i| i.events.push(egui::Event::Paste(text)));
-                }
-            }
-        }
-
         let (cmd, paste, copy, cut) = ctx.input(|i| {
             (
                 i.modifiers.command,
-                i.key_pressed(egui::Key::V),
+                i.focused && paste_pressed(&i.events),
                 i.key_pressed(egui::Key::C),
                 i.key_pressed(egui::Key::X),
             )
@@ -72,4 +57,24 @@ impl App {
             crate::clipboard::set_text(&text);
         }
     }
+}
+
+fn paste_pressed(events: &[egui::Event]) -> bool {
+    events.iter().any(|e|matches!(e,egui::Event::Key{key:egui::Key::V,pressed:true,repeat:false,modifiers,..} if modifiers.command))
+}
+#[test]
+fn paste_needs_a_fresh_chord() {
+    let key = |command, repeat| egui::Event::Key {
+        key: egui::Key::V,
+        physical_key: None,
+        pressed: true,
+        repeat,
+        modifiers: egui::Modifiers {
+            command,
+            ..Default::default()
+        },
+    };
+    assert!(!paste_pressed(&[]));
+    assert!(!paste_pressed(&[key(false, false), key(true, true)]));
+    assert!(paste_pressed(&[key(true, false)]));
 }

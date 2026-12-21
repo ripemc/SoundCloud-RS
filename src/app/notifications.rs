@@ -9,6 +9,7 @@ pub(super) enum ToastKind {
 }
 
 pub(super) struct Toast {
+    pub(super) track_url: Option<String>,
     pub(super) text: String,
     pub(super) kind: ToastKind,
     pub(super) at: Instant,
@@ -19,6 +20,7 @@ impl App {
     pub(super) fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
         self.toasts.push(Toast {
             text: text.into(),
+            track_url: None,
             kind,
             at: Instant::now(),
             ttl: Duration::from_secs(if kind == ToastKind::Error { 7 } else { 4 }),

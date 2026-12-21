@@ -90,6 +90,61 @@ impl App {
                         self.handle_list_error(e);
                     }
                 }
+                AppEvent::ProfileChange(id, save, result) => {
+                    if let Some(p) = self.profile.as_mut().filter(|p| p.id == id) {
+                        p.busy = false;
+                        match result {
+                            Ok(u) if save => {
+                                self.profile = None;
+                                if let Some(me) = &mut self.me {
+                                    me.username = u.username.clone();
+                                    me.avatar_url = u.avatar_url.clone();
+                                }
+                                if matches!(&self.route,Route::User(v) if v.id==id) {
+                                    self.route = Route::User(u);
+                                    self.ensure_route();
+                                }
+                                self.toast("Профиль обновлён", ToastKind::Info);
+                            }
+                            Ok(u) => {
+                                p.name = u.username.clone();
+                                p.description = u.description.clone().unwrap_or_default();
+                                p.original = Some(u);
+                            }
+                            Err(e) => p.error = Some(e),
+                        }
+                        if save {
+                            self.backend.me(false);
+                        }
+                    }
+                }
+                AppEvent::PlaylistDeleted(id, result) => match result {
+                    Ok(()) => {
+                        self.editor = None;
+                        self.backend.cancel_playlist();
+                        self.playlist_view = None;
+                        self.home.playlist_pending = None;
+                        self.home.playlist_page = 0;
+                        self.home.expanded_playlist = None;
+                        self.nav
+                            .retain(|route| !matches!(route,Route::Playlist(p) if *p==id));
+                        self.playlists.reset();
+                        self.backend.my_playlists(false, None);
+                        if matches!(self.route,Route::Playlist(p) if p==id) {
+                            self.route = Route::Playlists;
+                            self.ensure_route();
+                        }
+                        self.toast("Плейлист удалён", ToastKind::Ok);
+                    }
+                    Err(msg) => {
+                        if let Some(e) = &mut self.editor {
+                            e.error = Some(msg);
+                            e.busy = false;
+                        } else {
+                            self.toast(msg, ToastKind::Error);
+                        }
+                    }
+                },
                 AppEvent::PlaylistSaved(result) => match result {
                     Err(msg) => {
                         if let Some(e) = &mut self.editor {
@@ -294,6 +349,14 @@ impl App {
                         self.dislike_failed.insert(id);
                     }
                 }
+                AppEvent::TailFailed(seq) => {
+                    if self.queue_seq.current(seq) {
+                        self.toast(
+                            "Не удалось загрузить продолжение плейлиста",
+                            ToastKind::Error,
+                        );
+                    }
+                }
                 AppEvent::QueueTail(seq, tracks) => {
                     if self.queue_seq.current(seq) && !self.queue.is_empty() {
                         Rc::make_mut(&mut self.queue).extend(tracks);
@@ -369,6 +432,15 @@ impl App {
                         self.player.loading = false;
                         self.player.downloading_id = None;
                         self.toast(message, ToastKind::Error);
+                        if let Some(toast) = self.toasts.last_mut() {
+                            toast.track_url = self
+                                .player
+                                .track
+                                .as_ref()
+                                .filter(|t| t.id == id)
+                                .and_then(|t| t.permalink_url.clone())
+                                .filter(|url| crate::shell::track_link(url));
+                        }
                     }
                 }
                 AppEvent::ImageReady { url, image } => {
@@ -397,6 +469,7 @@ impl App {
                         continue;
                     }
                     self.editor = None;
+                    self.profile = None;
                     self.backend.invalidate_session();
                     self.me = me;
                     self.session = Some(session);
@@ -679,12 +752,15 @@ fn accept_event(current: u64, epoch: u64, event: &AppEvent) -> bool {
                 | AppEvent::Radio { .. }
                 | AppEvent::ArtistTracks { .. }
                 | AppEvent::UserProfile { .. }
+                | AppEvent::TailFailed(..)
                 | AppEvent::QueueTail(..)
                 | AppEvent::Playlist(..)
                 | AppEvent::TrackPage(..)
                 | AppEvent::Likes { .. }
                 | AppEvent::LikeReady { .. }
                 | AppEvent::Liked { .. }
+                | AppEvent::ProfileChange(..)
+                | AppEvent::PlaylistDeleted(..)
                 | AppEvent::PlaylistSaved(_)
                 | AppEvent::Playlists { .. }
                 | AppEvent::MyTracks { .. }

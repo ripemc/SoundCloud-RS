@@ -1,102 +1,108 @@
 //! Keyboard bindings, shortcut capture and parsing.
 use super::*;
 
+#[derive(Default)]
+pub(super) struct Draft {
+    pub bindings: [String; 2],
+    pub enabled: [bool; 2],
+    pub search: String,
+    pub capture: Option<usize>,
+    pub find_key: bool,
+}
+impl Draft {
+    pub(super) fn conflict(&self) -> bool {
+        self.enabled.iter().all(|b| *b)
+            && parse_hotkey(&self.bindings[0]) == parse_hotkey(&self.bindings[1])
+    }
+}
 impl App {
+    pub(super) fn open_keys(&mut self) {
+        self.settings_open = true;
+        self.hotkey_draft = Some(Draft {
+            bindings: [
+                self.settings.space_hotkey.clone(),
+                self.settings.restart_hotkey.clone(),
+            ],
+            enabled: [self.settings.space_enabled, self.settings.restart_enabled],
+            ..Default::default()
+        });
+    }
+
     pub(super) fn handle_hotkeys(&mut self, ctx: &egui::Context) {
-        let captured = ctx.input(|i| {
+        let Some((key, m)) = ctx.input(|i| {
             i.events.iter().find_map(|e| match e {
                 egui::Event::Key {
                     key,
                     pressed: true,
+                    repeat: false,
                     modifiers,
                     ..
-                } => {
-                    if is_modifier_key(*key) {
-                        None
-                    } else {
-                        Some((*key, *modifiers))
-                    }
-                }
+                } if !is_modifier_key(*key) => Some((*key, *modifiers)),
                 _ => None,
             })
-        });
-        if self.hotkey_capture {
-            if let Some((key, modifiers)) = captured {
-                if key == egui::Key::Escape {
-                    self.hotkey_capture = false;
-                } else {
-                    self.settings.restart_hotkey = format_hotkey(key, modifiers);
-                    self.settings_dirty = true;
-                    self.hotkey_capture = false;
+        }) else {
+            return;
+        };
+        if let Some(d) = &mut self.hotkey_draft {
+            if d.capture.is_some() || d.find_key {
+                if key != egui::Key::Escape {
+                    let combo = format_hotkey(key, m);
+                    if parse_hotkey(&combo).is_none() {
+                        return;
+                    }
+                    if let Some(i) = d.capture {
+                        d.bindings[i] = combo;
+                    } else {
+                        d.search = combo;
+                    }
                 }
+                d.capture = None;
+                d.find_key = false;
+                ctx.input_mut(|i| {
+                    i.events
+                        .retain(|e| !matches!(e,egui::Event::Key{key:k,..} if *k==key))
+                });
             }
             return;
         }
-        if let Some((key, ctrl, shift, alt)) = parse_hotkey(&self.settings.restart_hotkey) {
-            let pressed = ctx.input(|i| {
-                i.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        egui::Event::Key {
-                            key: k,
-                            pressed: true,
-                            modifiers,
-                            ..
-                        } if *k == key
-                            && modifiers.ctrl == ctrl
-                            && modifiers.shift == shift
-                            && modifiers.alt == alt
-                    )
-                })
-            });
-            if pressed && self.settings.restart_enabled {
-                self.restart_app();
-            }
+        if self.panel_draft.is_some()
+            || self.settings_open
+            || self.login.open
+            || self.net_check_open
+            || self.queue_open
+            || self.editor.is_some()
+            || ctx.text_edit_focused()
+        {
+            return;
         }
-        let player_keys_allowed = self.panel_draft.is_none()
-            && !self.settings_open
-            && !self.login.open
-            && !self.net_check_open
-            && !self.queue_open
-            && !ctx.text_edit_focused();
-        if player_keys_allowed && self.settings.space_enabled {
-            let space = ctx.input(|i| {
-                i.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        egui::Event::Key {
-                            key: egui::Key::Space,
-                            pressed: true,
-                            repeat: false,
-                            modifiers,
-                            ..
-                        } if !modifiers.ctrl
-                            && !modifiers.shift
-                            && !modifiers.alt
-                            && !modifiers.command
-                            && !modifiers.mac_cmd
-                    )
-                })
+        let chord = Some((key, m.ctrl, m.shift, m.alt));
+        if self.settings.restart_enabled && chord == parse_hotkey(&self.settings.restart_hotkey) {
+            self.restart_app();
+        } else if self.settings.space_enabled && chord == parse_hotkey(&self.settings.space_hotkey)
+        {
+            ctx.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e,egui::Event::Key{key:k,pressed:true,..} if *k==key))
             });
-            if space {
-                ctx.input_mut(|i| {
-                    i.events.retain(|e| {
-                        !matches!(
-                            e,
-                            egui::Event::Key {
-                                key: egui::Key::Space,
-                                pressed: true,
-                                ..
-                            }
-                        )
-                    });
-                });
-                self.toggle_play();
-            }
+            self.toggle_play();
         }
     }
 }
-
+#[test]
+fn draft_duplicate_binding() {
+    let mut d = Draft {
+        bindings: ["Ctrl+R".into(), "Control+R".into()],
+        enabled: [true, true],
+        ..Default::default()
+    };
+    assert!(d.conflict());
+    d.enabled[1] = false;
+    assert!(!d.conflict());
+    assert_eq!(
+        parse_hotkey("Space"),
+        Some((egui::Key::Space, false, false, false))
+    );
+}
 fn parse_hotkey(text: &str) -> Option<(egui::Key, bool, bool, bool)> {
     let mut ctrl = false;
     let mut shift = false;

@@ -442,7 +442,9 @@ impl ApiClient {
             return Err(anyhow!("Нужен вход в аккаунт SoundCloud."));
         }
         if !response.status().is_success() {
-            self.clear_fast_like();
+            if response.status() == StatusCode::FORBIDDEN {
+                self.clear_fast_like();
+            }
             return Ok(false);
         }
         let set_cookie = response
@@ -645,7 +647,7 @@ impl ApiClient {
                 break;
             }
             let mut chunk: Vec<_> = p.tracks.drain(i..(i + 10).min(p.tracks.len())).collect();
-            self.hydrate_tracks(&mut chunk).await;
+            self.hydrate_tracks(&mut chunk).await?;
             p.tracks.splice(i..i, chunk);
         }
         Ok(p)
@@ -653,13 +655,13 @@ impl ApiClient {
 
     pub async fn playlist(&self, id: u64) -> Result<Playlist> {
         let mut playlist: Playlist = self.get_json(&format!("/playlists/{id}"), &[]).await?;
-        self.hydrate_tracks(&mut playlist.tracks).await;
+        self.hydrate_tracks(&mut playlist.tracks).await?;
         Ok(playlist)
     }
 
     /// SoundCloud returns large playlists with most entries reduced to bare ids
     /// (no title/media). Re-fetch those ids in batches to get full track data.
-    pub(crate) async fn hydrate_tracks(&self, tracks: &mut Vec<Track>) {
+    pub(crate) async fn hydrate_tracks(&self, tracks: &mut Vec<Track>) -> Result<()> {
         use std::collections::HashMap;
 
         let missing: Vec<u64> = tracks
@@ -669,7 +671,7 @@ impl ApiClient {
             .filter(|id| *id != 0)
             .collect();
         if missing.is_empty() {
-            return;
+            return Ok(());
         }
         let mut found: HashMap<u64, Track> = HashMap::with_capacity(missing.len());
         for chunk in missing.chunks(50) {
@@ -678,16 +680,11 @@ impl ApiClient {
                 .map(|id| id.to_string())
                 .collect::<Vec<_>>()
                 .join(",");
-            match self
+            for track in self
                 .get_json::<Vec<Track>>("/tracks", &[("ids", ids)])
-                .await
+                .await?
             {
-                Ok(list) => {
-                    for track in list {
-                        found.insert(track.id, track);
-                    }
-                }
-                Err(e) => eprintln!("hydrate tracks: {e:#}"),
+                found.insert(track.id, track);
             }
         }
         for track in tracks.iter_mut() {
@@ -698,6 +695,7 @@ impl ApiClient {
             }
         }
         tracks.retain(|t| !t.is_placeholder());
+        Ok(())
     }
 
     pub async fn user(&self, id: u64) -> Result<User> {
@@ -837,7 +835,7 @@ impl ApiClient {
     pub async fn stream_source(&self, track: &Track) -> Result<StreamSource> {
         let candidates = track.supported_transcodings();
         if candidates.is_empty() {
-            return Err(anyhow!("track has no supported stream"));
+            return Err(anyhow!("У трека нет поддерживаемого аудиопотока"));
         }
         let mut last_err = None;
         for transcoding in candidates {
@@ -849,7 +847,12 @@ impl ApiClient {
                 Err(e) => last_err = Some(e),
             }
         }
-        Err(last_err.unwrap_or_else(|| anyhow!("track has no supported stream")))
+        if last_err.as_ref().and_then(status_of) == Some(404) {
+            return Err(anyhow!(
+                "SoundCloud не нашёл аудиопоток для этого трека (404)"
+            ));
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("У трека нет поддерживаемого аудиопотока")))
     }
 
     async fn resolve_transcoding(
@@ -944,6 +947,16 @@ impl ApiClient {
     }
 
     async fn get_json_url<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
+        match self.get_json_once(url).await {
+            Err(e) if retry_read(&e) => {
+                tokio::time::sleep(Duration::from_millis(650)).await;
+                self.get_json_once(url).await
+            }
+            result => result,
+        }
+    }
+
+    async fn get_json_once<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
         let mut parsed = Url::parse(url).context("invalid API URL")?;
         if parsed.scheme() != "https" {
             return Err(anyhow!("insecure API URL"));
@@ -1000,6 +1013,12 @@ pub fn is_trusted_host(host: &str) -> bool {
         || host.ends_with(".soundcloud.io")
 }
 
+fn retry_read(error: &anyhow::Error) -> bool {
+    matches!(status_of(error), Some(408 | 500 | 502..=504))
+        || error
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(|e| e.is_timeout() || e.is_connect() || e.is_body())
+}
 pub fn status_of(err: &anyhow::Error) -> Option<u16> {
     err.downcast_ref::<ApiError>().map(|e| e.status)
 }
@@ -1214,4 +1233,16 @@ async fn snapshots_share_profile_only_inside_one_login() {
     api.set_token(None);
     assert!(api.identity.read().unwrap().profile.get().is_none());
     assert_eq!(first.token().as_deref(), Some("a"));
+}
+
+#[test]
+fn transient_read_policy() {
+    for n in [400, 401, 403, 404, 429, 500, 502, 503, 504] {
+        let error: anyhow::Error = ApiError {
+            status: n,
+            message: String::new(),
+        }
+        .into();
+        assert_eq!(retry_read(&error), n >= 500);
+    }
 }

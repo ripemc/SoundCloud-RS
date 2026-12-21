@@ -167,119 +167,282 @@ impl App {
         }
         let mut close = false;
         let mut restart = false;
-        let max_h = (ctx.input(|i| i.viewport_rect().height()) - 120.0).max(240.0);
-
+        let screen = ctx.content_rect().size();
+        let w = (screen.x - 68.).clamp(390., 872.);
+        let h = (screen.y - 68.).clamp(300., 532.);
         let modal = egui::Modal::new(Id::unique("settings-modal"))
-            .area(
-                egui::Modal::default_area(Id::unique("settings-modal"))
-                    .default_size(Vec2::new(512.0, max_h + 48.0)),
-            )
-            .frame(theme::card())
+            .frame(theme::card().inner_margin(20).corner_radius(18.))
             .show(ctx, |ui| {
-                ui.set_width(480.0);
-                egui::ScrollArea::vertical()
-                    .max_height(max_h)
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        self.settings_body(ui, &mut close, &mut restart);
+                ui.set_width(w);
+                ui.set_min_height(h);
+                ui.spacing_mut().button_padding = Vec2::new(14., 8.);
+                ui.spacing_mut().item_spacing = Vec2::new(10., 9.);
+                let widgets = &mut ui.visuals_mut().widgets;
+                for v in [
+                    &mut widgets.inactive,
+                    &mut widgets.hovered,
+                    &mut widgets.active,
+                ] {
+                    v.corner_radius = 16.into();
+                    v.weak_bg_fill = theme::SURFACE_2;
+                    v.bg_stroke = Stroke::new(1., theme::BORDER);
+                }
+                widgets.hovered.bg_stroke = Stroke::new(1., theme::ACCENT);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if self.hotkey_draft.is_some() {
+                            "Горячие клавиши"
+                        } else {
+                            "Настройки"
+                        })
+                        .font(theme::bold(21.))
+                        .color(theme::TEXT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        close = icon_button(ui, icons::X, 16., theme::MUTED).clicked();
                     });
+                });
+                ui.separator();
+                if self.hotkey_draft.is_some() {
+                    self.key_editor(ui, h);
+                    return;
+                }
+                let nav = (w * 0.23).clamp(124., 176.);
+                let body = h - if w < 660. { 168. } else { 140. };
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(nav, body),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ScrollArea::vertical()
+                                .id_salt("setting-nav")
+                                .max_height(body)
+                                .show(ui, |ui| {
+                                    for (i, label) in
+                                        ["Интерфейс", "Звук", "Сеть", "Обновления", "Данные"]
+                                            .iter()
+                                            .enumerate()
+                                    {
+                                        let active = self.settings_tab == i;
+                                        if pill_button(
+                                            ui,
+                                            nav - 8.,
+                                            36.,
+                                            None,
+                                            label,
+                                            if active {
+                                                theme::ACCENT
+                                            } else {
+                                                Color32::TRANSPARENT
+                                            },
+                                            theme::TEXT,
+                                            Some(theme::ACCENT),
+                                        )
+                                        .clicked()
+                                            && !active
+                                        {
+                                            self.settings_tab = i;
+                                            ui.ctx().data_mut(|d| {
+                                                d.insert_temp(
+                                                    Id::unique("tab-start"),
+                                                    Instant::now(),
+                                                )
+                                            });
+                                        }
+                                    }
+                                });
+                        },
+                    );
+                    ui.add_space(8.);
+                    let width = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(width, body),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            if let Some(start) = ui
+                                .ctx()
+                                .data(|d| d.get_temp::<Instant>(Id::unique("tab-start")))
+                            {
+                                let f = (start.elapsed().as_secs_f32() / 0.24).min(1.);
+                                if f < 1. {
+                                    ui.multiply_opacity(0.18 + 0.82 * f * f * (3. - 2. * f));
+                                    ui.ctx().request_repaint();
+                                }
+                            }
+                            ScrollArea::vertical()
+                                .id_salt(("setting-pane", self.settings_tab))
+                                .max_height(body)
+                                .auto_shrink(false)
+                                .show(ui, |ui| match self.settings_tab {
+                                    0 => {
+                                        if ui.button("Настроить высоту панелей").clicked()
+                                        {
+                                            close = true;
+                                            self.navigate(Route::Home);
+                                            self.panel_draft = Some([
+                                                self.settings.top_height,
+                                                self.settings.player_height,
+                                            ]);
+                                        }
+                                        if ui.button("Горячие клавиши  ›").clicked()
+                                        {
+                                            self.open_keys();
+                                        }
+                                    }
+                                    1 => self.sound_settings(ui),
+                                    2 => self.network_settings(ui),
+                                    3 => self.update_settings(ui),
+                                    _ => {
+                                        self.cache_settings(ui);
+                                        self.dislike_settings(ui);
+                                    }
+                                });
+                        },
+                    );
+                });
+                ui.separator();
+                ui.horizontal_top(|ui| {
+                    restart = ui.button("Перезапустить плеер").clicked();
+                    if w >= 660. {
+                        self.settings_info(ui, w - 390.);
+                    }
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        self.account_settings(ui, &mut close);
+                    });
+                });
+                if w < 660. {
+                    self.settings_info(ui, w);
+                }
             });
-        if modal.backdrop_response.clicked() {
-            close = true;
-        }
-        if close {
-            self.hotkey_capture = false;
-            self.settings_open = false;
-            self.settings_dirty = true;
+        if close || modal.backdrop_response.clicked() {
+            if self.hotkey_draft.take().is_none() {
+                self.settings_open = false;
+                self.settings_dirty = true;
+            }
         }
         if restart {
             self.restart_app();
         }
     }
-
-    fn settings_body(&mut self, ui: &mut Ui, close: &mut bool, restart: &mut bool) {
-        ui.set_width(466.);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Настройки")
-                    .font(theme::bold(22.))
-                    .color(theme::TEXT),
+    fn settings_info(&self, ui: &mut Ui, w: f32) {
+        ui.vertical(|ui| {
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing.y = 2.;
+            ui.small(format!(
+                "SoundCloud RS {} ({}) · неофициальный клиент",
+                env!("CARGO_PKG_VERSION"),
+                option_env!("SC_BUILD_ID").unwrap_or("local")
+            ));
+            let path = format!("Папка данных: {}", self.paths.data.display());
+            ui.add(egui::Label::new(RichText::new(&path).small()).truncate())
+                .on_hover_text(path);
+            ui.small(
+                "Токены защищены DPAPI. Телеметрии нет. Проверки обновлений обращаются к GitHub.",
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                *close |= icon_button(ui, icons::X, 16., theme::MUTED).clicked();
-            });
         });
-        ui.horizontal_wrapped(|ui| {
-            for (i, label) in ["Интерфейс", "Звук", "Сеть", "Обновления", "Кэш", "Аккаунт"]
-                .iter()
-                .enumerate()
-            {
-                if ui
-                    .selectable_value(&mut self.settings_tab, i, *label)
-                    .clicked()
-                {
-                    self.hotkey_capture = false;
-                }
-            }
-        });
-        ui.separator();
-        match self.settings_tab {
-            0 => self.interface_settings(ui, close, restart),
-            1 => self.sound_settings(ui),
-            2 => self.network_settings(ui),
-            3 => self.update_settings(ui),
-            4 => self.cache_settings(ui),
-            _ => self.account_settings(ui, close),
-        }
-        ui.add_space(14.);
-        ui.separator();
-        ui.small(format!(
-            "SoundCloud RS {} ({}) · неофициальный клиент\nПапка данных: {}",
-            env!("CARGO_PKG_VERSION"),
-            option_env!("SC_BUILD_ID").unwrap_or("local"),
-            self.paths.data.display()
-        ));
-        ui.small("Токены защищены DPAPI. Телеметрии нет. Проверки обновлений обращаются к GitHub.");
     }
-    fn interface_settings(&mut self, ui: &mut Ui, close: &mut bool, restart: &mut bool) {
-        if ui.button("Настроить высоту панелей").clicked() {
-            *close = true;
-            self.navigate(Route::Home);
-            self.panel_draft = Some([self.settings.top_height, self.settings.player_height]);
-        }
-        ui.add_space(10.);
-        ui.collapsing("Горячие клавиши", |ui| {
-            self.settings_dirty |= ui
-                .checkbox(
-                    &mut self.settings.space_enabled,
-                    "Пробел · воспроизведение и пауза",
-                )
-                .changed();
+    fn key_editor(&mut self, ui: &mut Ui, h: f32) {
+        let Some(mut d) = self.hotkey_draft.take() else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut d.search)
+                    .hint_text("Найти действие или клавишу")
+                    .desired_width((ui.available_width() - 190.).max(120.)),
+            );
             if ui
-                .checkbox(
-                    &mut self.settings.restart_enabled,
-                    "Перезапуск по сочетанию клавиш",
-                )
-                .changed()
-            {
-                self.settings_dirty = true;
-                self.hotkey_capture = false;
-            }
-            ui.horizontal(|ui| {
-                if self.hotkey_capture {
-                    ui.label("Введите комбинацию (Esc — отмена)");
+                .button(if d.find_key {
+                    "Нажмите клавиши…"
                 } else {
-                    ui.label(&self.settings.restart_hotkey);
-                    if ui
-                        .add_enabled(self.settings.restart_enabled, egui::Button::new("Изменить"))
-                        .clicked()
+                    "Поиск по нажатию"
+                })
+                .clicked()
+            {
+                d.find_key = true;
+                d.capture = None;
+            }
+        });
+        let query = d.search.trim().to_lowercase();
+        ScrollArea::vertical()
+            .id_salt("key-editor")
+            .auto_shrink(false)
+            .max_height(h - 165.)
+            .show(ui, |ui| {
+                for (i, name) in ["Воспроизведение и пауза", "Перезапустить плеер"]
+                    .iter()
+                    .enumerate()
+                {
+                    if !name.to_lowercase().contains(&query)
+                        && !d.bindings[i].to_lowercase().contains(&query)
+                        && !(d.bindings[i] == "Space" && "пробел".contains(&query))
                     {
-                        self.hotkey_capture = true;
+                        continue;
                     }
+                    egui::Frame::NONE
+                        .fill(theme::SURFACE_2)
+                        .corner_radius(14)
+                        .inner_margin(10)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut d.enabled[i], *name);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if pill_button(
+                                        ui,
+                                        145.,
+                                        32.,
+                                        None,
+                                        if d.capture == Some(i) {
+                                            "Нажмите…"
+                                        } else {
+                                            &d.bindings[i]
+                                        },
+                                        theme::SURFACE,
+                                        theme::TEXT,
+                                        Some(theme::BORDER),
+                                    )
+                                    .clicked()
+                                    {
+                                        d.capture = Some(i);
+                                        d.find_key = false;
+                                    }
+                                });
+                            });
+                        });
                 }
             });
+        let conflict = d.conflict();
+        if conflict {
+            ui.colored_label(theme::DANGER, "Совпадают сочетания клавиш");
+        } else {
+            ui.small("Нажмите сочетание для замены. Esc отменяет назначение.");
+        }
+        let mut save = false;
+        let mut cancel = false;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_enabled_ui(!conflict && d.capture.is_none() && !d.find_key, |ui| {
+                save = pill_button(
+                    ui,
+                    124.,
+                    34.,
+                    None,
+                    "Сохранить",
+                    theme::ACCENT,
+                    Color32::WHITE,
+                    None,
+                )
+                .clicked();
+            });
+            cancel = ui.button("Отмена").clicked();
         });
-        *restart |= ui.button("Перезапустить плеер").clicked();
+        if save {
+            [self.settings.space_hotkey, self.settings.restart_hotkey] = d.bindings;
+            [self.settings.space_enabled, self.settings.restart_enabled] = d.enabled;
+            self.settings_dirty = true;
+        } else if !cancel {
+            self.hotkey_draft = Some(d);
+        }
     }
     fn sound_settings(&mut self, ui: &mut Ui) {
         ui.add_space(12.);
@@ -397,7 +560,7 @@ impl App {
         ui.horizontal(|ui| {
             if ui.button("Проверить ключевые точки").clicked() {
                 self.start_net_check(true);
-                self.hotkey_capture = false;
+                self.hotkey_draft = None;
                 self.settings_open = false;
             }
             if self.net_check_running {
@@ -431,7 +594,7 @@ impl App {
     fn cache_settings(&mut self, ui: &mut Ui) {
         ui.add_space(16.0);
         ui.label(
-            RichText::new("Кэш")
+            RichText::new("Данные")
                 .font(theme::semibold(13.0))
                 .color(theme::MUTED),
         );
@@ -476,7 +639,6 @@ impl App {
         });
     }
     fn account_settings(&mut self, ui: &mut Ui, close: &mut bool) {
-        ui.add_space(16.0);
         ui.label(
             RichText::new("Аккаунт")
                 .font(theme::semibold(13.0))
@@ -495,7 +657,11 @@ impl App {
                         .map(|u| u.username.clone())
                 })
                 .unwrap_or_else(|| "не выполнен вход".into());
-            ui.label(RichText::new(name).size(12.5).color(theme::TEXT));
+            ui.add_sized(
+                [ui.available_width() - 72., 26.],
+                egui::Label::new(RichText::new(&name).size(12.5).color(theme::TEXT)).truncate(),
+            )
+            .on_hover_text(name);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.session.is_some() {
                     if ui
@@ -525,9 +691,10 @@ impl App {
                 }
             });
         });
+    }
+    fn dislike_settings(&mut self, ui: &mut Ui) {
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-                    let count = self.dislikes.len();
+        ui.horizontal(|ui| {let count = self.dislikes.len();
                     ui.label(
                         RichText::new(format!("Дизлайков: {count}"))
                             .size(11.5)

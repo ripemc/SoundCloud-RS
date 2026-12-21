@@ -223,6 +223,7 @@ pub struct Settings {
     pub restart_hotkey: String,
     pub restart_enabled: bool,
     pub space_enabled: bool,
+    pub space_hotkey: String,
     pub auto_update: bool,
     pub update_warp: bool,
 }
@@ -242,6 +243,7 @@ impl Default for Settings {
             restart_hotkey: "Ctrl+R".into(),
             restart_enabled: true,
             space_enabled: true,
+            space_hotkey: "Space".into(),
             auto_update: false,
             update_warp: false,
         }

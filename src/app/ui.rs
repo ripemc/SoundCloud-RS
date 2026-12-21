@@ -4,6 +4,7 @@ pub(super) mod editor;
 mod home;
 mod player;
 mod playlists;
+pub(super) mod profile;
 mod queue;
 mod search;
 mod showcase;
@@ -565,25 +566,7 @@ impl App {
                             self.backend.cache_size(false);
                         }
                         if self.session.is_some() {
-                            let avatar = self
-                                .me
-                                .as_ref()
-                                .and_then(|m| m.avatar_url.clone())
-                                .or_else(|| {
-                                    self.session
-                                        .as_ref()
-                                        .and_then(|s| s.user.as_ref())
-                                        .and_then(|u| u.avatar_url.clone())
-                                });
-                            let (rect, resp) =
-                                ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
-                            self.draw_cover_at(ui, rect, avatar.as_deref(), 9);
-                            if resp.clicked() {
-                                self.settings_open = true;
-                                self.backend.cache_size(false);
-                            }
-                            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Аккаунт и настройки");
+                            self.account_avatar(ui);
                         } else if ui
                             .add(
                                 egui::Button::new(

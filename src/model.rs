@@ -327,6 +327,8 @@ pub struct LikeItem {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Playlist {
+    #[serde(default, deserialize_with = "de_opt_u64")]
+    pub likes_count: Option<u64>,
     #[serde(default)]
     pub sharing: Option<String>,
     #[serde(default, deserialize_with = "de_u64")]
@@ -358,6 +360,25 @@ pub struct Playlist {
 }
 
 impl Playlist {
+    pub fn stats(&self) -> String {
+        let mut bits = Vec::new();
+        if let Some(n) = self
+            .track_count
+            .or_else(|| (!self.tracks.is_empty()).then_some(self.tracks.len() as u64))
+        {
+            let unit = match (n % 100, n % 10) {
+                (11..=14, _) => "треков",
+                (_, 1) => "трек",
+                (_, 2..=4) => "трека",
+                _ => "треков",
+            };
+            bits.push(format!("{n} {unit}"));
+        }
+        if let Some(n) = self.likes_count {
+            bits.push(format!("♥ {}", format_count(n)));
+        }
+        bits.join(" · ")
+    }
     pub fn title(&self) -> &str {
         if self.title.is_empty() {
             "Untitled playlist"
@@ -590,4 +611,14 @@ fn release_album_skips_nested_tracks_and_keeps_timestamp() {
         (slim.id, slim.title(), slim.release_timestamp()),
         (full.id, full.title(), full.release_timestamp())
     );
+}
+
+#[test]
+fn playlist_counts() {
+    for (n, word) in [(1, "трек"), (22, "трека"), (111, "треков"), (0, "треков")]
+    {
+        let p: Playlist =
+            serde_json::from_value(serde_json::json!({"track_count":n,"likes_count":3})).unwrap();
+        assert_eq!(p.stats(), format!("{n} {word} · ♥ 3"));
+    }
 }

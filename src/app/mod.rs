@@ -100,6 +100,7 @@ pub struct App {
 
     login: LoginUi,
     updates: updates::Updates,
+    profile: Option<ui::profile::Profile>,
     settings_tab: usize,
     settings_open: bool,
     net_check: Option<crate::netcheck::NetReport>,
@@ -109,7 +110,7 @@ pub struct App {
     like_view: Option<crate::like_window::LikeView>,
     pending_likes: HashMap<u64, (bool, Track)>,
     queue_open: bool,
-    hotkey_capture: bool,
+    hotkey_draft: Option<hotkeys::Draft>,
     toasts: Vec<Toast>,
 
     home_seq: u64,
@@ -281,7 +282,11 @@ impl App {
     pub fn draw(&mut self, ui: &mut Ui, frame: &impl raw_window_handle::HasWindowHandle) {
         let ctx = ui.ctx().clone();
         let verifying = self.like_view.as_ref().is_some_and(|v| v.shows_window());
-        if self.panel_draft.is_none() && !verifying && self.editor.is_none() {
+        if self.panel_draft.is_none()
+            && !verifying
+            && self.editor.is_none()
+            && self.profile.is_none()
+        {
             self.handle_hotkeys(&ctx);
         }
         if !verifying {
@@ -300,6 +305,7 @@ impl App {
         self.draw_net_check_window(&ctx);
         self.draw_queue_window(&ctx);
         self.draw_editor(&ctx);
+        self.draw_profile_editor(&ctx);
         self.draw_toasts(&ctx);
         self.draw_update(&ctx);
         #[cfg(feature = "playback-bench")]

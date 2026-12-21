@@ -525,6 +525,29 @@ impl App {
             egui::pos2(text_right, rect.bottom() - 5.0),
         );
         let painter = ui.painter().with_clip_rect(clip);
+        let mut stats = String::new();
+        if matches!(self.route, Route::Search | Route::MyTracks) {
+            if let Some(n) = track.playback_count {
+                stats = format!("▶ {}", format_count(n));
+            }
+            if matches!(self.route, Route::MyTracks)
+                && let Some(n) = track.likes_count
+            {
+                stats.push_str(&format!("   ♥ {}", format_count(n)));
+            }
+        }
+        let offset = if stats.is_empty() {
+            0.
+        } else {
+            painter.text(
+                egui::pos2(text_left, rect.top() + 45.),
+                Align2::LEFT_CENTER,
+                stats,
+                FontId::proportional(10.5),
+                theme::MUTED,
+            );
+            6.
+        };
         let title_galley = elided_galley(
             ui,
             track.title(),
@@ -537,7 +560,10 @@ impl App {
             text_right - text_left,
         );
         painter.galley(
-            egui::pos2(text_left, rect.top() + 20.0 - title_galley.size().y * 0.5),
+            egui::pos2(
+                text_left,
+                rect.top() + 20.0 - offset - title_galley.size().y * 0.5,
+            ),
             title_galley,
             theme::TEXT,
         );
@@ -549,7 +575,10 @@ impl App {
             text_right - text_left,
         );
         let artist_rect = Rect::from_min_size(
-            egui::pos2(text_left, rect.top() + 38.0 - artist_galley.size().y * 0.5),
+            egui::pos2(
+                text_left,
+                rect.top() + 38.0 - offset * 1.35 - artist_galley.size().y * 0.5,
+            ),
             Vec2::new(artist_galley.size().x.max(1.0), artist_galley.size().y),
         );
         let mut artist_resp = ui.interact(
@@ -569,17 +598,9 @@ impl App {
                 theme::ACCENT_SOFT,
                 text_right - text_left,
             );
-            painter.galley(
-                egui::pos2(text_left, rect.top() + 38.0 - artist_galley.size().y * 0.5),
-                hovered,
-                theme::ACCENT_SOFT,
-            );
+            painter.galley(artist_rect.min, hovered, theme::ACCENT_SOFT);
         } else {
-            painter.galley(
-                egui::pos2(text_left, rect.top() + 38.0 - artist_galley.size().y * 0.5),
-                artist_galley,
-                theme::MUTED,
-            );
+            painter.galley(artist_rect.min, artist_galley, theme::MUTED);
         }
 
         let action = |ui: &mut Ui, x: f32, key: &str, icon: &str, active: bool, tip: &str| {
@@ -815,9 +836,15 @@ impl App {
             },
         );
         let artist = p.user.as_ref().map(|u| u.name()).unwrap_or("SoundCloud");
+        let stats = p.stats();
+        let sub = if stats.is_empty() {
+            artist.to_string()
+        } else {
+            format!("{stats} · {artist}")
+        };
         let artist_galley = elided_galley(
             ui,
-            artist,
+            &sub,
             FontId::new(11.0, egui::FontFamily::Proportional),
             theme::MUTED,
             width,

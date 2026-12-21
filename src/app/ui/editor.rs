@@ -7,6 +7,7 @@ pub(in crate::app) struct Editor {
     pub(in crate::app) error: Option<String>,
     add: Option<u64>,
     pick: bool,
+    confirm_delete: bool,
     existing: Option<Rc<Playlist>>,
     order: Vec<usize>,
     title: String,
@@ -241,12 +242,48 @@ impl App {
                 if e.busy {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Сохраняем в SoundCloud…");
+                        ui.label(if e.confirm_delete {
+                            "Удаляем плейлист…"
+                        } else {
+                            "Сохраняем в SoundCloud…"
+                        });
                     });
                     return;
                 }
                 if let Some(msg) = &e.error {
                     ui.colored_label(theme::DANGER, msg);
+                }
+                if e.confirm_delete
+                    && let Some(p) = &e.existing
+                {
+                    ui.label(format!(
+                        "Удалить «{}» из SoundCloud? Это действие нельзя отменить.",
+                        p.title()
+                    ));
+                    ui.add_space(12.);
+                    ui.horizontal(|ui| {
+                        if secondary(ui, 110., "Назад").clicked() {
+                            e.confirm_delete = false;
+                            e.error = None;
+                        }
+                        if pill_button(
+                            ui,
+                            132.,
+                            34.,
+                            None,
+                            "Удалить",
+                            theme::DANGER,
+                            Color32::WHITE,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            e.busy = true;
+                            e.error = None;
+                            self.backend.delete_playlist(p.id, p.title.clone());
+                        }
+                    });
+                    return;
                 }
                 if e.pick {
                     if secondary(ui, 224., "+ Создать новый плейлист").clicked()
@@ -412,6 +449,22 @@ impl App {
                         }
                         if secondary(ui, 100., "Отмена").clicked() {
                             cancel = true;
+                        }
+                        if e.existing.is_some()
+                            && pill_button(
+                                ui,
+                                96.,
+                                34.,
+                                None,
+                                "Удалить",
+                                theme::SURFACE_2,
+                                theme::DANGER,
+                                Some(theme::BORDER),
+                            )
+                            .clicked()
+                        {
+                            e.confirm_delete = true;
+                            e.error = None;
                         }
                     })
                 });

@@ -134,6 +134,7 @@ impl App {
         }
         if self.updates.ready.is_some()
             && !self.player.loading
+            && self.profile.is_none()
             && !self.settings_open
             && !self.login.open
             && !self.login.waiting
