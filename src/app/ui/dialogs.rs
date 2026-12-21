@@ -1,4 +1,45 @@
 use super::*;
+
+/// A wider hit target than the visible track, with a stable action ID across search filters.
+fn shortcut_switch(ui: &mut Ui, index: usize, name: &str, enabled: &mut bool) {
+    let (_, rect) = ui.allocate_space(Vec2::new(48., 34.));
+    let id = ui.id().with(("shortcut-enabled", index));
+    let mut response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        *enabled = !*enabled;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), *enabled, name)
+    });
+    let t = ui.ctx().animate_bool_with_time(id, *enabled, 0.18);
+    let track = Rect::from_center_size(rect.center(), Vec2::new(42., 23.));
+    let color = Color32::from_rgb(70, 70, 78).lerp_to_gamma(theme::ACCENT, t);
+    let hover = response.hovered() || response.has_focus();
+    ui.painter().rect_filled(
+        track,
+        11.5,
+        color.lerp_to_gamma(Color32::WHITE, if hover { 0.12 } else { 0. }),
+    );
+    let x = track.left() + 11.5 + t * (track.width() - 23.);
+    ui.painter().circle_filled(
+        egui::pos2(x, track.center().y),
+        if response.is_pointer_button_down_on() {
+            9.5
+        } else {
+            8.5
+        },
+        Color32::WHITE,
+    );
+    response.on_hover_text(if *enabled {
+        "Отключить сочетание"
+    } else {
+        "Включить сочетание"
+    });
+}
+
 impl App {
     pub(in crate::app) fn draw_login_window(&mut self, ctx: &egui::Context) {
         if !self.login.open {
@@ -386,8 +427,20 @@ impl App {
                         .inner_margin(10)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut d.enabled[i], *name);
+                                let label = RichText::new(*name).font(theme::semibold(13.5)).color(
+                                    if d.enabled[i] {
+                                        theme::TEXT
+                                    } else {
+                                        theme::MUTED
+                                    },
+                                );
+                                ui.add_sized(
+                                    [(ui.available_width() - 222.).max(60.), 34.],
+                                    egui::Label::new(label).truncate().halign(Align::Min),
+                                )
+                                .on_hover_text(*name);
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    shortcut_switch(ui, i, name, &mut d.enabled[i]);
                                     if pill_button(
                                         ui,
                                         145.,
