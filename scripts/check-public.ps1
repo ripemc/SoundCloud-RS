@@ -22,7 +22,7 @@ foreach($view in @($text,$wide,$odd)){
 $files=git -C (Split-Path $PSScriptRoot) ls-files
 if ($LASTEXITCODE) {throw 'Cannot inspect git index'}
 foreach($file in $files){
-    if ($file -match '(^|/)(\.env($|\.)|\.context-mode/|\.codex/|target/|release/|webview/|cache/|oauth.*\.json$|.*secret.*\.json$|credentials.*\.json$|login-result.*\.json$|settings\.json$|dislikes\.json$)|\.(bin|db(-.*)?|sqlite.*|pdb|dmp|log|key|pem|pfx|p12|bundle|zip|exe)$'){
+    if ($file -match '(^|/)(\.env($|\.)|\.context-mode/|\.codex/|target/|release/|webview/|cache/|oauth.*\.json$|.*secret.*\.json$|credentials.*\.json$|login-result.*\.json$|settings\.json$|dislikes\.json$)|\.(bin|db(-.*)?|sqlite.*|pdb|dmp|log|(?:key|dpapi)(?:\.[0-9a-f]{32}\.tmp)?|pk8|p8|pem|pfx|p12|bundle|zip|exe)$'){
         throw "Unexpected private or generated file in index: $file"
     }
 }

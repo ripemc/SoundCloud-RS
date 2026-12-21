@@ -15,6 +15,11 @@
 *.dmp
 *.pem
 *.key
+*.key.*.tmp
+*.dpapi
+*.dpapi.*.tmp
+*.p8
+*.pk8
 *.pfx
 *.p12
 *.bundle
