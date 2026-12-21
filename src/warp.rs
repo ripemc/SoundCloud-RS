@@ -963,7 +963,10 @@ mod tests {
         let masks = build_masks();
         assert_eq!(masks.len(), 5);
         assert!(masks.iter().all(|m| m.len() > 20));
-        assert_ne!(masks[0][0], masks[2][0]);
+        // Randomized prefixes can coincide. Compare every pair of complete packets.
+        for (i, packet) in masks.iter().enumerate() {
+            assert!(!masks[..i].contains(packet));
+        }
     }
 
     #[test]
