@@ -2,6 +2,12 @@
 use super::*;
 
 impl App {
+    pub(super) fn ensure_followings(&mut self) {
+        if self.route.needs_followings() && !self.subscriptions.loaded && !self.refreshing {
+            self.load_followings();
+        }
+    }
+
     pub(super) fn load_followings(&mut self) {
         if self.session.is_none() || self.subscriptions.loading {
             return;

@@ -75,9 +75,8 @@ impl App {
                     if append {
                         let before = self.likes.items.len();
                         self.likes.apply(true, result);
-                        let ids: Vec<u64> =
-                            self.likes.items[before..].iter().map(|t| t.id).collect();
-                        self.liked.extend(ids);
+                        self.liked
+                            .extend(self.likes.items[before..].iter().map(|t| t.id));
                     } else {
                         self.likes.apply(false, result);
                         self.liked = self.likes.items.iter().map(|t| t.id).collect();
@@ -436,7 +435,6 @@ impl App {
                     self.toast("Вы вошли в SoundCloud", ToastKind::Ok);
                     self.route = Route::Home;
                     self.load_home(true);
-                    self.load_followings();
                 }
                 AppEvent::LoginFailed(e) => {
                     self.login.waiting = false;
@@ -446,6 +444,8 @@ impl App {
                 }
                 AppEvent::RefreshUnavailable(e) => {
                     self.refreshing = false;
+                    self.ensure_followings();
+                    self.ensure_likes();
                     self.toast(format!("Не удалось обновить вход: {e}"), ToastKind::Error);
                 }
                 AppEvent::Refreshed(result) => {
@@ -465,9 +465,9 @@ impl App {
                             self.session = Some(s);
                             self.backend.me(false);
                             self.subscriptions = SubscriptionsState::default();
-                            self.load_followings();
+                            self.ensure_followings();
                             match self.route.clone() {
-                                Route::Home => self.load_home(true),
+                                Route::Home | Route::HomeSection(_) => self.load_home(true),
                                 Route::Likes => {
                                     self.likes = Page::default();
                                     self.likes.begin();
@@ -485,6 +485,7 @@ impl App {
                                 }
                                 _ => {}
                             }
+                            self.ensure_likes();
                         }
                         Err(e) => {
                             self.logout_local();

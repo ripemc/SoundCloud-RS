@@ -144,7 +144,6 @@ impl App {
             self.save_settings();
         }
 
-        self.ensure_recommendations();
         self.toasts.retain(|t| t.at.elapsed() < t.ttl);
     }
 

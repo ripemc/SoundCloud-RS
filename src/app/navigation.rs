@@ -23,6 +23,18 @@ pub enum Route {
 }
 
 impl Route {
+    pub(super) fn needs_followings(&self) -> bool {
+        matches!(self, Route::Likes | Route::User(_))
+    }
+    pub(super) fn shows_feed(&self) -> bool {
+        matches!(self, Route::Home | Route::HomeSection(_))
+    }
+    pub(super) fn shows_recommendations(&self) -> bool {
+        matches!(
+            self,
+            Route::Home | Route::HomeSection(HomeSection::Recommendations | HomeSection::ForYou)
+        )
+    }
     fn same(&self, other: &Route) -> bool {
         match (self, other) {
             (Route::Home, Route::Home)
@@ -108,11 +120,17 @@ impl App {
         self.track_view = None;
     }
 
+    pub(super) fn remember_route(&mut self) {
+        if self.nav.len() >= 64 {
+            self.nav.remove(0);
+        }
+        self.nav.push(self.route.clone());
+    }
     pub(super) fn navigate(&mut self, route: Route) {
         if self.route.same(&route) {
             return;
         }
-        self.nav.push(self.route.clone());
+        self.remember_route();
         self.route = route;
         self.ensure_route();
     }
@@ -128,12 +146,9 @@ impl App {
         // Detail routes fetch fresh data on entry. Drop inactive snapshots.
         self.drop_details();
         self.search.last_edit = None;
+        self.ensure_followings();
         match self.route.clone() {
-            Route::Home | Route::HomeSection(_) => {
-                if !self.home.popular.loaded {
-                    self.load_home(false);
-                }
-            }
+            Route::Home | Route::HomeSection(_) => {}
             Route::Search => {
                 if self.search.query.trim() != self.search.submitted {
                     self.trigger_search();
@@ -144,19 +159,13 @@ impl App {
                     self.login.open = true;
                 } else {
                     self.sort_subscriptions();
-                    if !self.likes.loaded {
-                        self.likes.begin();
-                        self.backend.likes(false, None);
-                    }
-                    if !self.subscriptions.loaded && !self.subscriptions.loading {
-                        self.load_followings();
-                    }
+                    self.ensure_likes();
                 }
             }
             Route::Playlists => {
                 if self.session.is_none() {
                     self.login.open = true;
-                } else if !self.playlists.loaded {
+                } else if self.playlists.needs_first_page() {
                     self.playlists.begin();
                     self.backend.my_playlists(false, None);
                 }
@@ -164,7 +173,7 @@ impl App {
             Route::MyTracks => {
                 if self.session.is_none() {
                     self.login.open = true;
-                } else if !self.my_tracks.loaded {
+                } else if self.my_tracks.needs_first_page() {
                     self.my_tracks.begin();
                     self.backend.my_tracks(false, None);
                 }
@@ -201,5 +210,27 @@ impl App {
                 self.backend.track_page(id);
             }
         }
+    }
+}
+
+#[test]
+fn load_only_data_used_by_the_active_route() {
+    for route in [
+        Route::Search,
+        Route::MyTracks,
+        Route::Playlist(3),
+        Route::Playlists,
+        Route::Track(5),
+    ] {
+        assert!(!route.needs_followings() && !route.shows_feed() && !route.shows_recommendations());
+    }
+    assert!(Route::Likes.needs_followings());
+    assert!(Route::User(User::default()).needs_followings());
+    assert!(!Route::Home.needs_followings());
+    assert!(Route::Home.shows_recommendations());
+    assert!(Route::HomeSection(HomeSection::Popular).shows_feed());
+    assert!(!Route::HomeSection(HomeSection::Popular).shows_recommendations());
+    for kind in [HomeSection::Recommendations, HomeSection::ForYou] {
+        assert!(Route::HomeSection(kind).shows_recommendations());
     }
 }

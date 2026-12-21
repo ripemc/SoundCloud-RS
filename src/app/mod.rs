@@ -288,6 +288,7 @@ impl App {
             self.clipboard_input(&ctx);
         }
 
+        self.ensure_visible_library(&ctx);
         self.draw_player(ui);
         self.draw_top(ui);
         self.draw_content(ui);

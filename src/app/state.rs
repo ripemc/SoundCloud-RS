@@ -22,6 +22,10 @@ impl<T> Default for Page<T> {
 }
 
 impl<T: Clone> Page<T> {
+    // An error is a completed attempt. Retry only on explicit refresh.
+    pub(super) fn needs_first_page(&self) -> bool {
+        !self.loading && !self.loaded
+    }
     pub(super) fn begin(&mut self) {
         self.loading = true;
         self.error = None;
@@ -245,4 +249,18 @@ fn page_snapshot_shares_rows_until_update() {
     page.reset();
     assert_eq!(snapshot.len(), 500);
     assert!(page.items.is_empty());
+}
+
+#[test]
+fn first_page_does_not_repeat_during_loading_or_after_errors() {
+    let mut p: Page<Track> = Page::default();
+    assert!(p.needs_first_page());
+    p.begin();
+    assert!(!p.needs_first_page());
+    p.apply(false, Err("offline".into()));
+    assert!(!p.needs_first_page());
+    p.reset();
+    assert!(!p.needs_first_page());
+    p.apply(false, Ok(Collection::default()));
+    assert!(!p.needs_first_page());
 }

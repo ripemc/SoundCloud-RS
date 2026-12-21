@@ -4,10 +4,7 @@ use super::*;
 impl App {
     pub(super) fn enter_search(&mut self) {
         if !matches!(self.route, Route::Search) {
-            if self.nav.len() >= 64 {
-                self.nav.remove(0);
-            }
-            self.nav.push(self.route.clone());
+            self.remember_route();
             self.route = Route::Search;
             self.drop_details();
         }

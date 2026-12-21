@@ -364,7 +364,9 @@ impl App {
             &profile.latest
         };
         let following = self.following_ids.contains(&user.id);
-        let pending = self.follow_pending.contains(&user.id);
+        let pending =
+            self.follow_pending.contains(&user.id) || self.subscriptions.loading || self.refreshing;
+        let unknown = !self.subscriptions.loaded;
         let can_follow = self.session.is_some() && self.me.as_ref().map(|m| m.id) != Some(user.id);
         let target_user = user;
         let mut child_ui = ui.new_child(
@@ -455,6 +457,8 @@ impl App {
                     };
                     let label = if pending {
                         "…"
+                    } else if unknown {
+                        "Проверить статус"
                     } else if following {
                         "Вы подписаны"
                     } else {
@@ -473,8 +477,12 @@ impl App {
                     .clicked()
                         && !pending
                     {
-                        self.follow_pending.insert(target_user.id);
-                        self.pending_follow = Some((target_user.clone(), !following));
+                        if unknown {
+                            self.load_followings();
+                        } else {
+                            self.follow_pending.insert(target_user.id);
+                            self.pending_follow = Some((target_user.clone(), !following));
+                        }
                     }
                 }
             });

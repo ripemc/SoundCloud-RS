@@ -20,7 +20,7 @@ pub(super) struct Updates {
     automatic: bool,
     status: String,
     install_after: Option<Instant>,
-    minimize: bool,
+    pub(super) minimize: bool,
     pub(super) closing: bool,
 }
 type Resume = (Vec<Track>, usize, bool, Repeat, bool);

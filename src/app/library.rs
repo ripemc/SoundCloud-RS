@@ -2,6 +2,43 @@
 use super::*;
 
 impl App {
+    pub(super) fn ensure_likes(&mut self) {
+        // Hearts are visible on every screen, including the player and search.
+        if self.session.is_some() && !self.refreshing && self.likes.needs_first_page() {
+            self.likes.begin();
+            self.backend.likes(false, None);
+        }
+    }
+
+    pub(super) fn ensure_visible_library(&mut self, ctx: &egui::Context) {
+        #[cfg(feature = "playback-bench")]
+        if crate::bench::isolate() {
+            return;
+        }
+        if !self.route.shows_feed()
+            || self.updates.minimize
+            || ctx.input(|i| i.viewport().minimized == Some(true))
+        {
+            return;
+        }
+        if self.home.popular.needs_first_page() {
+            self.load_home(false);
+        }
+        if self.refreshing {
+            return;
+        }
+        if matches!(self.route, Route::Home)
+            && self.session.is_some()
+            && self.playlists.needs_first_page()
+        {
+            self.playlists.begin();
+            self.backend.my_playlists(false, None);
+        }
+        if self.route.shows_recommendations() {
+            self.ensure_recommendations();
+        }
+    }
+
     pub(super) fn refresh_home(&mut self) {
         if self.session.is_some() {
             self.backend.me(true);
@@ -10,8 +47,11 @@ impl App {
     }
 
     pub(super) fn load_home(&mut self, force: bool) {
-        if self.home.popular.loaded && !force {
+        if !self.home.popular.needs_first_page() && !force {
             return;
+        }
+        if self.home.popular.needs_first_page() {
+            self.ensure_dislike_related();
         }
         self.home_seq += 1;
         self.home.popular.reset();
@@ -29,12 +69,12 @@ impl App {
         }
         let seq = self.home_seq;
         self.backend.popular(seq);
-        if self.session.is_some() {
-            if force || !self.likes.loaded {
+        if self.session.is_some() && !self.refreshing {
+            if force || self.likes.needs_first_page() {
                 self.likes.begin();
                 self.backend.likes(false, None);
             }
-            if force || !self.playlists.loaded {
+            if force && matches!(self.route, Route::Home) {
                 self.playlists.begin();
                 self.backend.my_playlists(false, None);
             }

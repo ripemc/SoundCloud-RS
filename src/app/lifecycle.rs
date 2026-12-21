@@ -125,6 +125,7 @@ impl App {
                 app.backend.refresh(session.clone(), client_id.clone());
             } else {
                 app.backend.me(false);
+                app.ensure_likes();
             }
         }
 
@@ -134,11 +135,7 @@ impl App {
             app.backend.discover_client_id();
         }
 
-        app.load_home(false);
-        if app.session.is_some() {
-            app.load_followings();
-        }
-        app.ensure_dislike_related();
+        // Library sections are requested once the initial route is known.
         app.backend.trim_cache(app.settings.cache_limit_mb);
         #[cfg(feature = "playback-bench")]
         crate::bench::sample("requests");
