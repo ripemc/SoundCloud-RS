@@ -991,14 +991,22 @@ impl Backend {
 }
 
 async fn fetch_image_bytes(api: &ApiClient, url: &str) -> Result<Vec<u8>> {
-    let mut last = None;
-    for candidate in image_candidates(url) {
-        match api.fetch_bytes(&candidate, 8 * 1024 * 1024).await {
-            Ok(bytes) => return Ok(bytes),
-            Err(e) => last = Some(e),
+    let mut last = match api.fetch_bytes(url, 8 * 1024 * 1024).await {
+        Ok(bytes) => return Ok(bytes),
+        Err(e) => e,
+    };
+    if let Some(mut mirror) = mirror_source(url) {
+        for host in ["i2.sndcdn.com", "i3.sndcdn.com", "i4.sndcdn.com"] {
+            if mirror.set_host(Some(host)).is_err() {
+                break;
+            }
+            match api.fetch_bytes(mirror.as_str(), 8 * 1024 * 1024).await {
+                Ok(bytes) => return Ok(bytes),
+                Err(e) => last = e,
+            }
         }
     }
-    Err(last.unwrap_or_else(|| anyhow!("no image mirror available")))
+    Err(last)
 }
 
 async fn load_image(api: &ApiClient, url: &str) -> Result<egui::ColorImage> {
@@ -1010,22 +1018,15 @@ async fn load_image(api: &ApiClient, url: &str) -> Result<egui::ColorImage> {
 
 /// SoundCloud serves the same artwork paths on i1..i4. When i1 is blocked by
 /// DPI (typical in RU), the identical image is available from i2/i3/i4.
-fn image_candidates(url: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Ok(parsed) = url::Url::parse(url) {
-        if parsed.host_str() == Some("i1.sndcdn.com") {
-            out.push(url.to_string());
-            for host in ["i2.sndcdn.com", "i3.sndcdn.com", "i4.sndcdn.com"] {
-                let mut mirror = parsed.clone();
-                if mirror.set_host(Some(host)).is_ok() {
-                    out.push(mirror.to_string());
-                }
-            }
-            return out;
-        }
-    }
-    out.push(url.to_string());
-    out
+fn mirror_source(url: &str) -> Option<url::Url> {
+    url::Url::parse(url)
+        .ok()
+        .filter(|u| u.host_str() == Some("i1.sndcdn.com"))
+}
+#[test]
+fn mirror_only_for_primary_artwork() {
+    assert!(mirror_source("https://i1.sndcdn.com/art.jpg").is_some());
+    assert!(mirror_source("https://i1.sndcdn.com.example/art.jpg").is_none());
 }
 
 fn decode_image(bytes: Vec<u8>) -> Result<egui::ColorImage> {
@@ -1038,12 +1039,18 @@ fn decode_image(bytes: Vec<u8>) -> Result<egui::ColorImage> {
     let img = reader.decode().context("decode image")?;
     // SoundCloud often returns 100px covers. Let linear GPU sampling scale
     // them at draw time instead of allocating an upscaled CPU bitmap.
-    let rgba = if img.width() > 160 || img.height() > 160 {
+    let thumb = if img.width() > 160 || img.height() > 160 {
         img.thumbnail(160, 160)
     } else {
         img
+    };
+    if let Some(rgb) = thumb.as_rgb8() {
+        return Ok(egui::ColorImage::from_rgb(
+            [rgb.width() as usize, rgb.height() as usize],
+            rgb.as_raw(),
+        ));
     }
-    .into_rgba8();
+    let rgba = thumb.into_rgba8();
     let (w, h) = rgba.dimensions();
     Ok(egui::ColorImage::from_rgba_unmultiplied(
         [w as usize, h as usize],

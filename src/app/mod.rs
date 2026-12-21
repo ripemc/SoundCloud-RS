@@ -1314,11 +1314,24 @@ impl App {
 
     fn restart_app(&mut self) {
         self.save_settings();
-        if let Ok(exe) = std::env::current_exe() {
-            let args: Vec<String> = std::env::args().skip(1).collect();
-            let _ = std::process::Command::new(exe).args(args).spawn();
+        let mut args = std::env::args_os().skip(1);
+        let mut keep = Vec::new();
+        while let Some(arg) = args.next() {
+            if arg == "--resume-update" {
+                args.next();
+            } else {
+                keep.push(arg);
+            }
         }
-        std::process::exit(0);
+        match std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(exe).args(keep).spawn())
+        {
+            Ok(_) => {
+                self.updates = Default::default();
+                std::process::exit(0)
+            }
+            Err(_) => self.toast("Не удалось перезапустить плеер", ToastKind::Error),
+        }
     }
 
     fn clipboard_input(&self, ctx: &egui::Context) {
@@ -1842,7 +1855,9 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        self.save_settings();
+        if !self.updates.closing {
+            self.save_settings();
+        }
         if let Some(s) = &mut self.session {
             s.zeroize();
         }
@@ -2371,7 +2386,7 @@ fn radio_is_invalidated_by_later_playback() {
 
 const SEARCH_DELAY: Duration = Duration::from_millis(260);
 const SAVE_DELAY: Duration = Duration::from_secs(2);
-const BACKGROUND_DELAY: Duration = Duration::from_secs(30);
+pub(crate) const BACKGROUND_DELAY: Duration = Duration::from_secs(10);
 
 fn frame_delay(
     busy: bool,
@@ -2379,11 +2394,11 @@ fn frame_delay(
     minimized: bool,
     remaining: Duration,
 ) -> Option<Duration> {
-    if busy {
+    if busy && !minimized {
         return Some(Duration::from_millis(120));
     }
     if !playing {
-        return None;
+        return busy.then_some(Duration::from_secs(1));
     }
     // Stay responsive at the end of a track even if the window is minimized.
     let ms = if remaining <= Duration::from_secs(1) {
@@ -2413,7 +2428,7 @@ fn background_playback_slows_only_away_from_transition() {
     );
     assert_eq!(
         frame_delay(true, false, true, far),
-        Some(Duration::from_millis(120))
+        Some(Duration::from_secs(1))
     );
 }
 

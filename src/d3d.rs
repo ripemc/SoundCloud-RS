@@ -23,6 +23,20 @@ const VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vs.cso"));
 const PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ps.cso"));
 const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
 
+// Leave room for animated geometry without rounding a large mesh up to 2x.
+fn stream_capacity(bytes: u32) -> Option<u32> {
+    let padded = bytes
+        .checked_add(bytes / 4)?
+        .checked_next_multiple_of(16384)?;
+    Some(padded.min(bytes.checked_next_power_of_two()?))
+}
+#[test]
+fn stream_growth_is_bounded() {
+    assert_eq!(stream_capacity(1), Some(1));
+    assert_eq!(stream_capacity(1024 * 1024 + 1), Some(1296 * 1024));
+    assert_eq!(stream_capacity(u32::MAX), None);
+    assert_eq!(stream_capacity(65536), Some(65536));
+}
 #[derive(Default)]
 struct Stream {
     buffer: Option<ID3D11Buffer>,
@@ -55,7 +69,7 @@ impl Stream {
         unsafe {
             if self.capacity < bytes {
                 let desc = D3D11_BUFFER_DESC {
-                    ByteWidth: bytes.checked_next_power_of_two().context("mesh size")?,
+                    ByteWidth: stream_capacity(bytes).context("mesh size")?,
                     Usage: D3D11_USAGE_DYNAMIC,
                     BindFlags: bind.0 as _,
                     CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as _,

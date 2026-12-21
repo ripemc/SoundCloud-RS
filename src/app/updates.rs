@@ -21,7 +21,7 @@ pub(super) struct Updates {
     status: String,
     install_after: Option<Instant>,
     minimize: bool,
-    closing: bool,
+    pub(super) closing: bool,
 }
 type Resume = (Vec<Track>, usize, bool, Repeat, bool);
 impl App {
@@ -136,6 +136,13 @@ impl App {
             && !self.player.loading
             && !self.settings_open
             && !self.login.open
+            && !self.login.waiting
+            && !self.refreshing
+            && self.pending_likes.is_empty()
+            && self.like_view.is_none()
+            && self.follow_view.is_none()
+            && self.follow_pending.is_empty()
+            && self.pending_follow.is_none()
             && self.editor.is_none()
             && self.panel_draft.is_none()
         {
@@ -145,7 +152,7 @@ impl App {
                 .install_after
                 .unwrap_or(now)
                 .saturating_duration_since(now);
-            if finished || (!self.audio.is_active() && wait.is_zero()) {
+            if should_install(self.audio.is_active(), finished, wait) {
                 self.save_settings();
                 match self.apply_update(finished) {
                     Ok(()) => {
@@ -353,4 +360,15 @@ fn resume_roundtrip() {
     assert!(shuffle && repeat == Repeat::All && finished && tracks[pos].id == 42);
     let s: Settings = serde_json::from_str("{}").unwrap();
     assert!(s.restart_enabled && s.space_enabled && !s.auto_update && !s.update_warp);
+}
+
+fn should_install(active: bool, finished: bool, wait: Duration) -> bool {
+    finished || (!active && wait.is_zero())
+}
+#[test]
+fn wait_for_track_boundary() {
+    assert!(!should_install(true, false, Duration::ZERO));
+    assert!(!should_install(false, false, Duration::from_secs(1)));
+    assert!(should_install(true, true, Duration::from_secs(1)));
+    assert!(should_install(false, false, Duration::ZERO));
 }
