@@ -3,7 +3,7 @@ use super::*;
 /// A wider hit target than the visible track, with a stable action ID across search filters.
 fn shortcut_switch(ui: &mut Ui, index: usize, name: &str, enabled: &mut bool) {
     let (_, rect) = ui.allocate_space(Vec2::new(48., 34.));
-    let id = ui.id().with(("shortcut-enabled", index));
+    let id = Id::unique(("shortcut-enabled", index));
     let mut response = ui
         .interact(rect, id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -40,6 +40,184 @@ fn shortcut_switch(ui: &mut Ui, index: usize, name: &str, enabled: &mut bool) {
     });
 }
 
+/// A single list for the two interface destinations.
+fn interface_rows(ui: &mut Ui) -> Option<usize> {
+    let width = ui.available_width();
+    let height = 68.;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height * 2.), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 16., theme::SURFACE_2);
+    let mut selected = None;
+    for (i, (title, detail)) in [
+        ("Высота панелей", "Настроить верхнюю панель и плеер"),
+        (
+            "Горячие клавиши",
+            "Назначить сочетания и выбрать активные команды",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = Rect::from_min_size(
+            rect.min + Vec2::new(0., height * i as f32),
+            Vec2::new(width, height),
+        );
+        let response = ui
+            .interact(row, Id::unique(("interface-option", i)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(detail);
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title));
+        if response.clicked() {
+            selected = Some(i);
+        }
+        let t = ui.ctx().animate_bool_with_time(
+            response.id,
+            response.hovered() || response.has_focus(),
+            0.18,
+        );
+        let radius = if i == 0 {
+            egui::CornerRadius {
+                nw: 16,
+                ne: 16,
+                sw: 0,
+                se: 0,
+            }
+        } else {
+            egui::CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: 16,
+                se: 16,
+            }
+        };
+        p.rect_filled(row, radius, Color32::from_white_alpha((11. * t) as u8));
+        let center = row.left_center() + Vec2::new(29., 0.);
+        let ink = theme::MUTED.lerp_to_gamma(theme::ACCENT_SOFT, t);
+        let outline = Rect::from_center_size(center, Vec2::new(22., 16.));
+        p.rect_stroke(outline, 4., Stroke::new(1.5, ink), egui::StrokeKind::Inside);
+        if i == 0 {
+            for y in [-3.5, 3.5] {
+                p.line_segment(
+                    [center + Vec2::new(-10., y), center + Vec2::new(10., y)],
+                    Stroke::new(1.4, ink),
+                );
+            }
+        } else {
+            for y in [-3.5, 0.] {
+                for x in [-6., -2., 2., 6.] {
+                    p.circle_filled(center + Vec2::new(x, y), 1., ink);
+                }
+            }
+            p.rect_filled(
+                Rect::from_center_size(center + Vec2::new(0., 3.5), Vec2::new(10., 1.5)),
+                1.,
+                ink,
+            );
+        }
+        let x = row.left() + 54.;
+        let max_width = (width - 94.).max(40.);
+        let main = elided_galley(ui, title, theme::semibold(14.), theme::TEXT, max_width);
+        let sub = elided_galley(
+            ui,
+            detail,
+            FontId::proportional(12.),
+            theme::MUTED,
+            max_width,
+        );
+        p.galley(
+            egui::pos2(x, center.y - 10. - main.size().y * 0.5),
+            main,
+            theme::TEXT,
+        );
+        p.galley(
+            egui::pos2(x, center.y + 10. - sub.size().y * 0.5),
+            sub,
+            theme::MUTED,
+        );
+        p.text(
+            row.right_center() - Vec2::new(24. - 3. * t, 0.),
+            Align2::CENTER_CENTER,
+            icons::CARET_RIGHT,
+            FontId::proportional(16.),
+            ink,
+        );
+    }
+    p.line_segment(
+        [
+            rect.left_center() + Vec2::new(54., 0.),
+            rect.right_center() - Vec2::new(18., 0.),
+        ],
+        Stroke::new(1., Color32::from_white_alpha(17)),
+    );
+    selected
+}
+
+#[test]
+fn shortcut_switch_toggles_only_clicked_action() {
+    let ctx = egui::Context::default();
+    let mut enabled = [true, false];
+    let pos = egui::pos2(24., 17.);
+    for (index, expected) in [(1, [true, true]), (0, [false, true])] {
+        for pressed in [None, Some(true), Some(false)] {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(300., 140.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    shortcut_switch(ui, index, "action", &mut enabled[index]);
+                    shortcut_switch(ui, 1 - index, "other", &mut enabled[1 - index]);
+                },
+            );
+        }
+        assert_eq!(enabled, expected);
+    }
+}
+
+#[test]
+fn interface_rows_open_independent_destinations() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    for (index, pos) in [egui::pos2(24., 30.), egui::pos2(430., 105.)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut clicked = None;
+        for pressed in [None, Some(true), Some(false)] {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(480., 210.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    clicked = interface_rows(ui).or(clicked);
+                },
+            );
+        }
+        assert_eq!(clicked, Some(index));
+    }
+}
 impl App {
     pub(in crate::app) fn draw_login_window(&mut self, ctx: &egui::Context) {
         if !self.login.open {
@@ -315,9 +493,8 @@ impl App {
                                 .max_height(body)
                                 .auto_shrink(false)
                                 .show(ui, |ui| match self.settings_tab {
-                                    0 => {
-                                        if ui.button("Настроить высоту панелей").clicked()
-                                        {
+                                    0 => match interface_rows(ui) {
+                                        Some(0) => {
                                             close = true;
                                             self.navigate(Route::Home);
                                             self.panel_draft = Some([
@@ -325,11 +502,11 @@ impl App {
                                                 self.settings.player_height,
                                             ]);
                                         }
-                                        if ui.button("Горячие клавиши  ›").clicked()
-                                        {
+                                        Some(1) => {
                                             self.open_keys();
                                         }
-                                    }
+                                        _ => {}
+                                    },
                                     1 => self.sound_settings(ui),
                                     2 => self.network_settings(ui),
                                     3 => self.update_settings(ui),
