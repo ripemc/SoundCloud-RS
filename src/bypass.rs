@@ -69,13 +69,14 @@ pub fn start(warp: Option<Arc<WarpManager>>) -> Result<SocketAddr> {
 
 async fn handle(mut client: TcpStream, ip_cache: IpCache, warp: Option<Arc<WarpManager>>) {
     let _ = client.set_nodelay(true);
-    let _ = serve(&mut client, &ip_cache, warp.as_deref()).await;
+    let _ = serve(&mut client, &ip_cache, warp.as_deref(), false).await;
 }
 
 async fn serve(
     client: &mut TcpStream,
     ip_cache: &IpCache,
     warp: Option<&WarpManager>,
+    updates: bool,
 ) -> Result<()> {
     let mut head = Vec::with_capacity(1024);
     let mut buf = [0u8; 2048];
@@ -107,7 +108,13 @@ async fn serve(
         .ok_or_else(|| anyhow!("missing CONNECT target"))?;
     let (host, port) = parse_target(target)?;
     let host = host.to_ascii_lowercase();
-    if port != 443 || !host_allowed(&host) {
+    if port != 443
+        || !(if updates {
+            crate::update::host(&host)
+        } else {
+            host_allowed(&host)
+        })
+    {
         return Err(anyhow!("CONNECT target is not an allowed host"));
     }
 
@@ -118,6 +125,14 @@ async fn serve(
 
     let hello = read_client_hello(client, tail).await?;
 
+    if updates {
+        return warp
+            .ok_or_else(|| anyhow!("WARP unavailable"))?
+            .prepare(&host, port, &hello)
+            .await?
+            .attach(client)
+            .await;
+    }
     if let Some(warp) = warp {
         match warp.prepare(&host, port, &hello).await {
             Ok(stream) => return stream.attach(client).await,
@@ -357,5 +372,21 @@ fn connect_allowlist_covers_webview_dependency_hosts() {
         "captcha-delivery.com.evil.test",
     ] {
         assert!(!host_allowed(host), "expected rejected: {host}");
+    }
+}
+
+pub(crate) async fn update_proxy(listener: TcpListener, warp: Arc<WarpManager>) {
+    let mut connections = tokio::task::JoinSet::new();
+    let cache = IpCache::default();
+    while let Ok((mut client, _)) = listener.accept().await {
+        while connections.try_join_next().is_some() {}
+        if connections.len() >= 6 {
+            continue;
+        }
+        let warp = warp.clone();
+        let cache = cache.clone();
+        connections.spawn(async move {
+            let _ = serve(&mut client, &cache, Some(&warp), true).await;
+        });
     }
 }

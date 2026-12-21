@@ -1,4 +1,5 @@
 mod rank;
+mod updates;
 use rank::Hit;
 use std::rc::Rc;
 mod events;
@@ -241,7 +242,7 @@ struct SubscriptionsState {
     error: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Repeat {
     Off,
     All,
@@ -364,6 +365,8 @@ pub struct App {
     player: PlayerState,
 
     login: LoginUi,
+    updates: updates::Updates,
+    settings_tab: usize,
     settings_open: bool,
     net_check: Option<crate::netcheck::NetReport>,
     net_check_running: bool,
@@ -471,6 +474,8 @@ impl App {
             repeat: Repeat::Off,
             player: PlayerState::default(),
             login: LoginUi::default(),
+            updates: Default::default(),
+            settings_tab: 0,
             settings_open: false,
             net_check: None,
             net_check_running: false,
@@ -539,6 +544,7 @@ impl App {
         #[cfg(feature = "playback-bench")]
         crate::bench::sample("media");
         app.start_net_check(false);
+        app.restore_update();
         app
     }
 
@@ -1242,36 +1248,34 @@ impl App {
             }
             return;
         }
-        let Some((key, ctrl, shift, alt)) = parse_hotkey(&self.settings.restart_hotkey) else {
-            return;
-        };
-        let pressed = ctx.input(|i| {
-            i.events.iter().any(|e| {
-                matches!(
-                    e,
-                    egui::Event::Key {
-                        key: k,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } if *k == key
-                        && modifiers.ctrl == ctrl
-                        && modifiers.shift == shift
-                        && modifiers.alt == alt
-                )
-            })
-        });
-        if pressed {
-            self.restart_app();
+        if let Some((key, ctrl, shift, alt)) = parse_hotkey(&self.settings.restart_hotkey) {
+            let pressed = ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: k,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if *k == key
+                            && modifiers.ctrl == ctrl
+                            && modifiers.shift == shift
+                            && modifiers.alt == alt
+                    )
+                })
+            });
+            if pressed && self.settings.restart_enabled {
+                self.restart_app();
+            }
         }
-
         let player_keys_allowed = self.panel_draft.is_none()
             && !self.settings_open
             && !self.login.open
             && !self.net_check_open
             && !self.queue_open
             && !ctx.text_edit_focused();
-        if player_keys_allowed {
+        if player_keys_allowed && self.settings.space_enabled {
             let space = ctx.input(|i| {
                 i.events.iter().any(|e| {
                     matches!(
@@ -1623,6 +1627,9 @@ impl App {
         }
         self.poll_events(ctx, frame);
         self.tick_like_view(ctx);
+        if self.update_tick(ctx) {
+            return;
+        }
         self.tick();
         let taskbar_liked = self
             .player
@@ -1714,6 +1721,7 @@ impl App {
         self.draw_queue_window(&ctx);
         self.draw_editor(&ctx);
         self.draw_toasts(&ctx);
+        self.draw_update(&ctx);
         #[cfg(feature = "playback-bench")]
         if self.logic_frames == 1 || self.logic_frames == 6 || self.logic_frames == 60 {
             let [w, h] = ctx.fonts(|f| f.font_image_size());

@@ -255,6 +255,9 @@ impl Host {
                 #[cfg(feature = "playback-bench")]
                 crate::bench::sample("present");
                 window.set_visible(true);
+                if p.app.take_start_minimized() {
+                    window.set_minimized(true);
+                }
                 p.first = false;
             }
             let viewport = out

@@ -20,6 +20,7 @@ mod images;
 mod like_window;
 mod login_helper;
 mod native;
+mod update;
 
 mod browser_login;
 mod model;

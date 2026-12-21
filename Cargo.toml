@@ -1,6 +1,6 @@
 [package]
 name = "soundcloud-rs"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 default-run = "soundcloud-rs"
 
@@ -10,6 +10,8 @@ vulkan-default = []
 vulkan-mailbox = ["vulkan-default"]
 
 [dependencies]
+ring = "0.17"
+semver = "1"
 ash = { version = "0.38", default-features = false, features = ["loaded","std","debug"] }
 egui-winit = { version = "0.37", default-features=false, features=["clipboard"] }
 skrifa = { version = "0.44", default-features = false, features = ["std"] }

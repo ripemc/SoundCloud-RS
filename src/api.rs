@@ -271,6 +271,9 @@ impl ApiClient {
             .map(|url| format!("--proxy-server={url}"))
     }
 
+    pub(crate) fn update_warp(&self) -> Option<Arc<crate::warp::WarpManager>> {
+        self.warp.clone()
+    }
     pub fn warp_status(&self) -> Option<String> {
         self.warp.as_ref().map(|w| w.status_text())
     }

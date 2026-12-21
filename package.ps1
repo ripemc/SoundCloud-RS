@@ -1,4 +1,4 @@
-param()
+param([switch]$SignUpdate)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $hash=git rev-parse --short=7 HEAD
@@ -34,7 +34,12 @@ try {
     }
 } finally {$archive.Dispose()}
 Move-Item -LiteralPath "$zip.tmp" -Destination $zip -Force
-$checksums=foreach ($path in @($portable,$zip)) {
+$artifacts=@($portable,$zip)
+if ($SignUpdate) {
+    & .\scripts\sign-update.ps1 -Binary $portable
+    $artifacts+="$portable.sig"
+}
+$checksums=foreach ($path in $artifacts) {
     "$((Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant())  $(Split-Path $path -Leaf)"
 }
 Set-Content release/SHA256SUMS.txt $checksums -Encoding ascii

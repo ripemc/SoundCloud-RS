@@ -41,19 +41,19 @@ pub struct Collection<T> {
     pub next_href: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct UserVisual {
     #[serde(default)]
     pub visual_url: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct UserVisuals {
     #[serde(default)]
     pub visuals: Vec<UserVisual>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct User {
     #[serde(default, deserialize_with = "de_u64")]
     pub id: u64,
@@ -127,7 +127,7 @@ impl From<&User> for UserLite {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct TranscodingFormat {
     #[serde(default)]
     pub protocol: String,
@@ -135,7 +135,7 @@ pub struct TranscodingFormat {
     pub mime_type: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Transcoding {
     #[serde(default)]
     pub url: String,
@@ -162,19 +162,19 @@ impl Transcoding {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Media {
     #[serde(default)]
     pub transcodings: Vec<Transcoding>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PublisherMetadata {
     #[serde(default)]
     pub artist: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Track {
     #[serde(default, deserialize_with = "de_u64")]
     pub id: u64,

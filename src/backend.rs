@@ -210,6 +210,9 @@ pub struct Backend {
 }
 
 impl Backend {
+    pub(crate) fn update_runtime(&self) -> tokio::runtime::Handle {
+        self.rt.handle().clone()
+    }
     pub fn invalidate_session(&mut self) {
         if let Some(task) = self.browser_task.take() {
             task.abort();
