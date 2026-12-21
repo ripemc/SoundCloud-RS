@@ -648,7 +648,11 @@ impl App {
             return;
         }
         if n == 0 {
-            ui.label("Здесь будут твои плейлисты");
+            if self.playlists.loading {
+                ui.spinner();
+            } else {
+                ui.label("Здесь будут твои плейлисты");
+            }
             return;
         }
         let mut index = self.home.playlist_page.min(n - 1);

@@ -151,11 +151,12 @@ impl App {
                                     egui::pos2(cell.center().x, cell.top() + 31.0),
                                     Vec2::splat(58.0),
                                 );
-                                let user = self.subscriptions.users[index].clone();
+                                let user = &self.subscriptions.users[index];
+                                let user_id = user.id;
                                 let is_new = self
                                     .subscriptions
                                     .latest
-                                    .get(&user.id)
+                                    .get(&user_id)
                                     .and_then(Option::as_ref)
                                     .is_some_and(|r| SubscriptionsState::recent(r.timestamp, now));
                                 let avatar_url = user.avatar_url.as_deref().map(upgrade_art_url);
@@ -172,7 +173,7 @@ impl App {
                                 );
                                 let name_galley = elided_galley(
                                     ui,
-                                    user.name(),
+                                    self.subscriptions.users[index].name(),
                                     FontId::proportional(11.5),
                                     if cell_resp.hovered() {
                                         theme::TEXT
@@ -210,21 +211,23 @@ impl App {
                                         Color32::WHITE,
                                     );
                                     if badge_resp.hovered() {
-                                        badge_hovered = Some(user.id);
-                                        popup_anchor = Some((badge_rect, user.id));
+                                        badge_hovered = Some(user_id);
+                                        popup_anchor = Some((badge_rect, user_id));
                                     }
                                     if badge_resp.clicked() {
                                         clicked_badge = true;
-                                        badge_clicked = Some(user.id);
-                                        popup_anchor = Some((badge_rect, user.id));
+                                        badge_clicked = Some(user_id);
+                                        popup_anchor = Some((badge_rect, user_id));
                                     }
-                                    if self.release_popup == Some(user.id) && popup_anchor.is_none()
+                                    if self.release_popup == Some(user_id) && popup_anchor.is_none()
                                     {
-                                        popup_anchor = Some((badge_rect, user.id));
+                                        popup_anchor = Some((badge_rect, user_id));
                                     }
                                 }
                                 if cell_resp.clicked() && !clicked_badge {
-                                    self.navigate(Route::User(user.clone()));
+                                    self.navigate(Route::User(
+                                        self.subscriptions.users[index].clone(),
+                                    ));
                                 }
                             }
                         });

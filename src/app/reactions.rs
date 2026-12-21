@@ -2,6 +2,22 @@
 use super::*;
 
 impl App {
+    pub(super) fn draw_like_view(&mut self, ctx: &egui::Context) {
+        if let Some(mut view) = self.like_view.take() {
+            if view.epoch == self.backend.epoch() {
+                match view.update(ctx) {
+                    Ok(false) => self.like_view = Some(view),
+                    result => {
+                        self.backend
+                            .finish_like(view.track, view.like, result.map(|_| ()));
+                    }
+                }
+            } else {
+                self.pending_likes.clear();
+            }
+        }
+    }
+
     pub(super) fn tick_like_view(&mut self, ctx: &egui::Context) {
         if let Some(mut view) = self.like_view.take() {
             if view.epoch == self.backend.epoch() {

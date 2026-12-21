@@ -2,6 +2,93 @@
 use super::*;
 
 impl App {
+    pub(super) fn draw_follow_view(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &impl raw_window_handle::HasWindowHandle,
+    ) {
+        if self.follow_view.is_none()
+            && let Some((user, follow)) = self.pending_follow.take()
+        {
+            match crate::like_window::FollowView::start(
+                frame,
+                &self.api,
+                self.backend.epoch(),
+                user.clone(),
+                follow,
+            ) {
+                Ok(view) => {
+                    self.follow_view = Some(view);
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+                Err(e) => {
+                    self.follow_pending.remove(&user.id);
+                    let msg = e.to_string();
+                    self.toast(
+                        format!("Не удалось изменить подписку: {msg}"),
+                        ToastKind::Error,
+                    );
+                    if msg.contains("Нужен вход") {
+                        self.handle_auth_error(&msg);
+                    }
+                }
+            }
+        }
+        if let Some(mut view) = self.follow_view.take() {
+            if view.epoch == self.backend.epoch() {
+                match view.update(ctx) {
+                    Ok(false) => {
+                        self.follow_view = Some(view);
+                    }
+                    Ok(true) => {
+                        self.follow_pending.remove(&view.user.id);
+                        if view.follow {
+                            self.following_ids.insert(view.user.id);
+                            if !self
+                                .subscriptions
+                                .users
+                                .iter()
+                                .any(|u| u.id == view.user.id)
+                            {
+                                self.subscriptions.users.insert(0, view.user.clone());
+                            }
+                        } else {
+                            self.following_ids.remove(&view.user.id);
+                            self.subscriptions.users.retain(|u| u.id != view.user.id);
+                            self.subscriptions.latest.remove(&view.user.id);
+                            self.subscriptions.checked.remove(&view.user.id);
+                            self.subscriptions.failed.remove(&view.user.id);
+                        }
+                        self.sort_subscriptions();
+                        self.toast(
+                            if view.follow {
+                                "Вы подписались на артиста"
+                            } else {
+                                "Подписка отменена"
+                            },
+                            ToastKind::Ok,
+                        );
+                        ctx.request_repaint();
+                    }
+                    Err(e) => {
+                        self.follow_pending.remove(&view.user.id);
+                        let msg = e.to_string();
+                        self.toast(
+                            format!("Не удалось изменить подписку: {msg}"),
+                            ToastKind::Error,
+                        );
+                        if msg.contains("Нужен вход") {
+                            self.handle_auth_error(&msg);
+                        }
+                        ctx.request_repaint();
+                    }
+                }
+            } else {
+                self.follow_pending.clear();
+            }
+        }
+    }
+
     pub(super) fn ensure_followings(&mut self) {
         if self.route.needs_followings() && !self.subscriptions.loaded && !self.refreshing {
             self.load_followings();

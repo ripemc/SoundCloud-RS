@@ -26,7 +26,7 @@ impl App {
     }
 
     pub(super) fn ensure_recommendations(&mut self) {
-        if self.recs_seed.is_some() && self.for_you_seed.is_some() {
+        if !self.recs.needs_first_page() && !self.for_you.needs_first_page() {
             return;
         }
         // Do not race the user's library with the charts request.
@@ -39,6 +39,13 @@ impl App {
         } else {
             &[]
         };
+        if likes.is_empty()
+            && self.likes.error.is_none()
+            && self.player.track.is_none()
+            && self.home.popular.items.is_empty()
+        {
+            return;
+        }
         let first = likes.iter().find(valid).map(|t| t.id);
         let mut picks = taste_seeds(likes, &self.dislikes);
         // The most recent like already feeds For You. Prefer other artists for Recommendations.
@@ -95,15 +102,16 @@ impl App {
 
 fn taste_seeds(likes: &[Track], dislikes: &DislikeStore) -> Vec<u64> {
     let mut ids = Vec::with_capacity(3);
-    let mut artists = HashSet::new();
+    let mut artists = [0; 3];
     for t in likes.iter().take(50) {
         if t.id == 0 || dislikes.contains(t.id) || ids.contains(&t.id) {
             continue;
         }
-        if let Some(id) = t.user.as_ref().map(|u| u.id).filter(|id| *id != 0)
-            && !artists.insert(id)
-        {
-            continue;
+        if let Some(id) = t.user.as_ref().map(|u| u.id).filter(|id| *id != 0) {
+            if artists.contains(&id) {
+                continue;
+            }
+            artists[ids.len()] = id;
         }
         ids.push(t.id);
         if ids.len() == 3 {
