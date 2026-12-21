@@ -185,9 +185,9 @@ impl App {
                 ] {
                     v.corner_radius = 16.into();
                     v.weak_bg_fill = theme::SURFACE_2;
-                    v.bg_stroke = Stroke::new(1., theme::BORDER);
+                    v.bg_stroke = Stroke::NONE;
                 }
-                widgets.hovered.bg_stroke = Stroke::new(1., theme::ACCENT);
+                widgets.hovered.weak_bg_fill = theme::SURFACE_2.lerp_to_gamma(Color32::WHITE, 0.05);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(if self.hotkey_draft.is_some() {
@@ -227,16 +227,16 @@ impl App {
                                         if pill_button(
                                             ui,
                                             nav - 8.,
-                                            36.,
+                                            38.,
                                             None,
                                             label,
                                             if active {
                                                 theme::ACCENT
                                             } else {
-                                                Color32::TRANSPARENT
+                                                theme::SURFACE_2
                                             },
-                                            theme::TEXT,
-                                            Some(theme::ACCENT),
+                                            if active { Color32::WHITE } else { theme::TEXT },
+                                            None,
                                         )
                                         .clicked()
                                             && !active
@@ -400,7 +400,7 @@ impl App {
                                         },
                                         theme::SURFACE,
                                         theme::TEXT,
-                                        Some(theme::BORDER),
+                                        None,
                                     )
                                     .clicked()
                                     {
