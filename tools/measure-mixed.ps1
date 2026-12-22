@@ -60,4 +60,3 @@ try {
     }
     Remove-Item -LiteralPath "$root/mixed.json" -ErrorAction SilentlyContinue
 }
-
