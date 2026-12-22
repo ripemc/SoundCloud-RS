@@ -42,6 +42,8 @@ pub struct StreamSource {
     pub url: String,
     pub kind: StreamKind,
     pub mime: String,
+    pub protocol: String,
+    pub license_token: Option<String>,
 }
 
 const FAST_LIKE_MAGIC: &[u8; 4] = b"SCFL";
@@ -262,7 +264,7 @@ impl ApiClient {
         let http = builder.build().context("build HTTP client")?;
         Ok(Self {
             http,
-            client_id: Arc::new(RwLock::new(client_id)),
+            client_id: Arc::new(RwLock::new(normalize_client_id(client_id))),
             identity: Default::default(),
             fast_like: Arc::new(RwLock::new(None)),
             fast_like_file: Arc::new(RwLock::new(None)),
@@ -294,7 +296,7 @@ impl ApiClient {
 
     pub fn set_client_id(&self, id: impl Into<String>) {
         if let Ok(mut guard) = self.client_id.write() {
-            *guard = id.into();
+            *guard = normalize_client_id(id.into());
         }
     }
 
@@ -833,26 +835,100 @@ impl ApiClient {
     }
 
     pub async fn stream_source(&self, track: &Track) -> Result<StreamSource> {
+        #[cfg(feature = "playback-bench")]
+        if std::env::var_os("SC_BENCH_FORCE_WIDGET").is_some() {
+            return Err(NoNativeStream.into());
+        }
+        let first = self.resolve_candidates(track).await;
+        if !first.as_ref().is_err_and(|e| e.is::<NoNativeStream>()) {
+            return first;
+        }
+        let fresh = self.track_public(track.id).await?;
+        anyhow::ensure!(
+            fresh.id == track.id && fresh.is_playable(),
+            "Трек недоступен"
+        );
+        let mut last = self.resolve_candidates(&fresh).await;
+        if !last.as_ref().is_err_and(|e| e.is::<NoNativeStream>()) {
+            return last;
+        }
+        // If the stored client id only exposes stale MP3 renditions, refresh it
+        // from SoundCloud's hydration and fall back to the bundled web id.
+        let target = crate::client_id::discover(&self.http)
+            .await
+            .unwrap_or_else(|_| crate::client_id::FALLBACK_CLIENT_ID.to_string());
+        if target != self.client_id() {
+            self.set_client_id(target);
+            last = self.resolve_candidates(&fresh).await;
+            if !last.as_ref().is_err_and(|e| e.is::<NoNativeStream>()) {
+                return last;
+            }
+        }
+        for _ in 0..2 {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            last = self.resolve_candidates(&fresh).await;
+            if !last.as_ref().is_err_and(|e| e.is::<NoNativeStream>()) {
+                return last;
+            }
+        }
+        if last.as_ref().is_err_and(|e| e.is::<NoNativeStream>()) {
+            self.log_stream_failure(&fresh);
+        }
+        last
+    }
+
+    fn log_stream_failure(&self, track: &Track) {
+        use std::io::Write;
+        let protocols: Vec<String> = track
+            .media
+            .as_ref()
+            .map(|m| {
+                m.transcodings
+                    .iter()
+                    .map(|t| format!("{}:{}:{}", t.preset, t.format.protocol, t.format.mime_type))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let line = format!(
+            "{} track={} title={:?} client_id={} auth={} transcodings=[{}]\n",
+            crate::auth::now_unix(),
+            track.id,
+            track.title,
+            self.client_id(),
+            self.token().is_some(),
+            protocols.join(", ")
+        );
+        let path = crate::paths::AppPaths::discover()
+            .data
+            .join("stream-error.log");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+    async fn resolve_candidates(&self, track: &Track) -> Result<StreamSource> {
         let candidates = track.supported_transcodings();
         if candidates.is_empty() {
-            return Err(anyhow!("У трека нет поддерживаемого аудиопотока"));
+            return Err(NoNativeStream.into());
         }
         let mut last_err = None;
         for transcoding in candidates {
+            if transcoding.format.protocol == "cbc-encrypted-hls" {
+                continue;
+            }
             match self
                 .resolve_transcoding(transcoding, track.track_authorization.as_deref())
                 .await
             {
                 Ok(src) => return Ok(src),
+                Err(e) if status_of(&e) == Some(404) => {}
                 Err(e) => last_err = Some(e),
             }
         }
-        if last_err.as_ref().and_then(status_of) == Some(404) {
-            return Err(anyhow!(
-                "SoundCloud не нашёл аудиопоток для этого трека (404)"
-            ));
-        }
-        Err(last_err.unwrap_or_else(|| anyhow!("У трека нет поддерживаемого аудиопотока")))
+        Err(last_err.unwrap_or_else(|| NoNativeStream.into()))
     }
 
     async fn resolve_transcoding(
@@ -899,10 +975,18 @@ impl ApiClient {
         } else {
             StreamKind::Hls
         };
+        let license_token = v
+            .get("licenseAuthToken")
+            .or_else(|| v.get("license_token"))
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         Ok(StreamSource {
             url: media_url.to_string(),
             kind,
             mime: transcoding.format.mime_type.clone(),
+            protocol: transcoding.format.protocol.clone(),
+            license_token,
         })
     }
 
@@ -947,16 +1031,39 @@ impl ApiClient {
     }
 
     async fn get_json_url<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
-        match self.get_json_once(url).await {
+        match self.get_json_once(url, true).await {
             Err(e) if retry_read(&e) => {
                 tokio::time::sleep(Duration::from_millis(650)).await;
-                self.get_json_once(url).await
+                self.get_json_once(url, true).await
             }
             result => result,
         }
     }
 
-    async fn get_json_once<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
+    async fn get_json_url_anonymous<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
+        match self.get_json_once(url, false).await {
+            Err(e) if retry_read(&e) => {
+                tokio::time::sleep(Duration::from_millis(650)).await;
+                self.get_json_once(url, false).await
+            }
+            result => result,
+        }
+    }
+
+    /// Public track metadata without the account OAuth header. SoundCloud
+    /// serves legacy MP3-only transcodings when an OAuth token is attached,
+    /// which hides the AAC CENC renditions and makes protected tracks appear
+    /// unplayable.
+    async fn track_public(&self, id: u64) -> Result<Track> {
+        let url = self.url_with_client_id(&format!("/tracks/{id}"), &[])?;
+        self.get_json_url_anonymous(url.as_str()).await
+    }
+
+    async fn get_json_once<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        authorized: bool,
+    ) -> Result<T> {
         let mut parsed = Url::parse(url).context("invalid API URL")?;
         if parsed.scheme() != "https" {
             return Err(anyhow!("insecure API URL"));
@@ -972,8 +1079,10 @@ impl ApiClient {
                 .append_pair("client_id", &self.client_id());
         }
         let mut req = self.http.get(parsed);
-        if let Some(token) = self.token() {
-            req = req.header("Authorization", format!("OAuth {token}"));
+        if authorized {
+            if let Some(token) = self.token() {
+                req = req.header("Authorization", format!("OAuth {token}"));
+            }
         }
         let resp = req.send().await.context("API request")?;
         if !resp.status().is_success() {
@@ -1002,6 +1111,14 @@ impl ApiClient {
     }
 }
 
+fn normalize_client_id(id: String) -> String {
+    if id == crate::client_id::LEGACY_CLIENT_ID {
+        crate::client_id::FALLBACK_CLIENT_ID.to_string()
+    } else {
+        id
+    }
+}
+
 pub fn is_trusted_host(host: &str) -> bool {
     host == "sndcdn.com"
         || host.ends_with(".sndcdn.com")
@@ -1019,6 +1136,14 @@ fn retry_read(error: &anyhow::Error) -> bool {
             .downcast_ref::<reqwest::Error>()
             .is_some_and(|e| e.is_timeout() || e.is_connect() || e.is_body())
 }
+#[derive(Debug)]
+pub(crate) struct NoNativeStream;
+impl std::fmt::Display for NoNativeStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Нет доступного аудиопотока для этого трека")
+    }
+}
+impl std::error::Error for NoNativeStream {}
 pub fn status_of(err: &anyhow::Error) -> Option<u16> {
     err.downcast_ref::<ApiError>().map(|e| e.status)
 }
@@ -1233,6 +1358,15 @@ async fn snapshots_share_profile_only_inside_one_login() {
     api.set_token(None);
     assert!(api.identity.read().unwrap().profile.get().is_none());
     assert_eq!(first.token().as_deref(), Some("a"));
+}
+
+#[test]
+fn legacy_api_client_id_is_upgraded() {
+    assert_eq!(
+        normalize_client_id(crate::client_id::LEGACY_CLIENT_ID.into()),
+        crate::client_id::FALLBACK_CLIENT_ID
+    );
+    assert_eq!(normalize_client_id("webcid".into()), "webcid");
 }
 
 #[test]

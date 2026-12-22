@@ -202,6 +202,12 @@ impl PlayerState {
         self.downloading_id == Some(id) && self.track.as_ref().is_some_and(|t| t.id == id)
     }
 }
+
+pub(super) struct PreparedTrack {
+    pub(super) path: PathBuf,
+    pub(super) duration_ms: u64,
+    pub(super) protected: Option<crate::playready::ProtectedAudio>,
+}
 impl Default for PlayerState {
     fn default() -> Self {
         Self {

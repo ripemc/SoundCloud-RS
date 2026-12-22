@@ -7,7 +7,9 @@ impl App {
     }
 
     pub(super) fn client_id(&self) -> String {
-        self.api.client_id()
+        // OAuth authorize/token uses its own registered client id; the web API
+        // client id used for metadata is not valid for this redirect flow.
+        client_id::OAUTH_CLIENT_ID.to_string()
     }
 
     pub(super) fn logout_local(&mut self) {

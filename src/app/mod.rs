@@ -97,6 +97,8 @@ pub struct App {
     shuffle: bool,
     repeat: Repeat,
     player: PlayerState,
+    prepared: Option<(u64, PreparedTrack)>,
+    prefetch_target: Option<u64>,
 
     login: LoginUi,
     updates: updates::Updates,

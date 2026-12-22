@@ -1,4 +1,7 @@
 use super::*;
+
+pub(super) const PROFILE_EXPAND: f32 = 206.0;
+
 #[derive(Default)]
 pub(in crate::app) struct Profile {
     pub id: u64,
@@ -10,7 +13,7 @@ pub(in crate::app) struct Profile {
     avatar: Option<std::path::PathBuf>,
 }
 impl App {
-    pub(super) fn account_avatar(&mut self, ui: &mut Ui) {
+    pub(super) fn account_avatar(&mut self, ui: &mut Ui, t: f32) {
         let Some(user) = self.me.as_ref().map(Me::to_user).or_else(|| {
             self.session.as_ref()?.user.as_ref().map(|u| User {
                 id: u.id,
@@ -23,95 +26,102 @@ impl App {
             ui.spinner();
             return;
         };
-        let (r, response) = ui.allocate_exact_size(Vec2::splat(30.), Sense::click());
-        let ctx = &ui.ctx().clone();
+        let width = 30.0 + PROFILE_EXPAND * t;
+        let (slot, response) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::click());
+        let ctx = ui.ctx().clone();
         let id = response.id.with("profile");
-        let hovered = ctx.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
-        let t = ctx.animate_bool_with_time(id, hovered, 0.22);
-        let size = Vec2::new(36. + 206. * t, 38.);
-        let rect = Rect::from_min_size(egui::pos2(r.right() + 3. - size.x, r.bottom() + 3.), size);
-        let active = (response.hovered()
-            || hovered
-                && ctx
-                    .pointer_hover_pos()
-                    .is_some_and(|p| rect.expand(5.).contains(p)))
-            && self.profile.is_none()
-            && !self.settings_open
-            && !self.login.open;
-        ctx.data_mut(|d| d.insert_temp(id, active));
-        if active != hovered {
+        let expanded = self.profile.is_none() && !self.settings_open && !self.login.open;
+        let hover_id = Id::unique("account-profile-hover");
+        let was_hovered = ctx.data(|d| d.get_temp::<bool>(hover_id).unwrap_or_default());
+        let active = expanded
+            && ctx
+                .pointer_hover_pos()
+                .is_some_and(|p| slot.expand(1.0).contains(p));
+        ctx.data_mut(|d| d.insert_temp(hover_id, active));
+        if active != was_hovered {
             ctx.request_repaint();
         }
+
         let mut open = response.clicked();
         let mut edit = false;
-        self.draw_cover_at(ui, r, user.avatar_url.as_deref(), 15);
-        response.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if t > 0.01 && self.profile.is_none() && !self.settings_open {
-            egui::Area::new(id.with("expanded"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(rect.min)
-                .movable(false)
-                .show(ctx, |ui| {
-                    let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
-                    ui.painter().rect_filled(bar, 19., theme::SURFACE_2);
-                    let avatar = Rect::from_center_size(
-                        bar.left_center() + Vec2::new(19., 0.),
-                        Vec2::splat(30.),
-                    );
-                    self.draw_cover_at(ui, avatar, user.avatar_url.as_deref(), 15);
-                    let mut area = bar;
-                    if t > 0.8 {
-                        area.max.x -= 38.;
-                        let p = Rect::from_center_size(
-                            bar.right_center() - Vec2::new(19., 0.),
-                            Vec2::splat(30.),
-                        );
-                        let b = ui
-                            .interact(p, id.with("edit"), Sense::click())
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Изменить профиль");
-                        ui.painter().circle_filled(
-                            p.center(),
-                            15.,
-                            if b.hovered() {
-                                theme::ACCENT
-                            } else {
-                                theme::SURFACE
-                            },
-                        );
-                        ui.painter().text(
-                            p.center(),
-                            Align2::CENTER_CENTER,
-                            icons::PENCIL,
-                            FontId::proportional(15.),
-                            theme::TEXT,
-                        );
-                        edit = b.clicked();
-                    }
-                    let b = ui
-                        .interact(area, id.with("open"), Sense::click())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    open |= b.clicked();
-                    if area.width() > 50. {
-                        let g = elided_galley(
-                            ui,
-                            user.name(),
-                            theme::semibold(13.),
-                            if b.hovered() {
-                                theme::ACCENT
-                            } else {
-                                theme::TEXT
-                            },
-                            area.width() - 48.,
-                        );
-                        ui.painter().galley(
-                            area.left_center() + Vec2::new(42., -g.size().y * 0.5),
-                            g,
-                            theme::TEXT,
-                        );
-                    }
-                });
+        let painter = ui.painter();
+        if t > 0.01 {
+            let alpha = (t * 255.0).round().clamp(0.0, 255.0) as u8;
+            painter.rect_filled(
+                slot,
+                19.0,
+                Color32::from_rgba_unmultiplied(30, 30, 33, alpha),
+            );
         }
+        let avatar = Rect::from_center_size(
+            egui::pos2(slot.left() + 15.0 + 4.0 * t, slot.center().y),
+            Vec2::splat(30.0),
+        );
+        self.draw_cover_at(ui, avatar, user.avatar_url.as_deref(), 15);
+
+        if expanded && t > 0.01 {
+            let edit_visible = t > 0.8;
+            let mut area = slot;
+            if edit_visible {
+                area.max.x -= 38.0;
+            }
+            let open_resp = ui
+                .interact(area, id.with("open"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            open |= open_resp.clicked();
+            let text_left = avatar.right() + 8.0;
+            let max_w = area.max.x - text_left - 4.0;
+            if max_w > 12.0 {
+                let color = if open_resp.hovered() {
+                    theme::ACCENT
+                } else {
+                    theme::TEXT
+                };
+                let g = elided_galley(ui, user.name(), theme::semibold(13.0), color, max_w);
+                ui.painter().galley(
+                    egui::pos2(text_left, slot.center().y - g.size().y * 0.5),
+                    g,
+                    color,
+                );
+            }
+            if edit_visible {
+                let p = Rect::from_center_size(
+                    slot.right_center() - Vec2::new(19.0, 0.0),
+                    Vec2::splat(30.0),
+                );
+                let b = ui
+                    .interact(p, id.with("edit"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Изменить профиль");
+                ui.painter().circle_filled(
+                    p.center(),
+                    15.0,
+                    if b.hovered() {
+                        theme::ACCENT
+                    } else {
+                        theme::SURFACE
+                    },
+                );
+                ui.painter().text(
+                    p.center(),
+                    Align2::CENTER_CENTER,
+                    icons::PENCIL,
+                    FontId::proportional(15.0),
+                    theme::TEXT,
+                );
+                edit = b.clicked();
+            }
+        }
+        if active {
+            let stroke = Stroke::new(1.5, theme::ACCENT);
+            if t > 0.05 {
+                ui.painter()
+                    .rect_stroke(slot, 19.0, stroke, egui::StrokeKind::Inside);
+            } else {
+                ui.painter().circle_stroke(avatar.center(), 15.5, stroke);
+            }
+        }
+        response.on_hover_cursor(egui::CursorIcon::PointingHand);
         if edit {
             self.profile = Some(Profile {
                 id: user.id,

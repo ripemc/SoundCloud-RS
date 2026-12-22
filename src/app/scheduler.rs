@@ -63,6 +63,34 @@ impl App {
         }) else {
             return;
         };
+        if self.queue.is_empty()
+            && std::env::var_os("SC_BENCH_TRACK").is_some()
+            && let Some(track) = self.track_view.as_ref().and_then(|v| v.data.clone())
+        {
+            self.audio.set_volume(0.);
+            let mut test = (*track).clone();
+            if let Ok(raw) = std::fs::read(root.join("public-aac.json"))
+                && let Ok(t) = serde_json::from_slice::<Track>(&raw)
+                && t.id == test.id
+                && t.supported_transcodings()
+                    .first()
+                    .is_some_and(|c| c.is_hls_aac())
+            {
+                test = t;
+            }
+            if std::env::var_os("SC_BENCH_FORCE_WIDGET").is_some() {
+                test.media = Some(crate::model::Media {
+                    transcodings: vec![crate::model::Transcoding {
+                        format: crate::model::TranscodingFormat {
+                            protocol: "cbc-encrypted-hls".into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }],
+                });
+            }
+            self.play_track(test.clone(), vec![test], 0);
+        }
         // Offline replay uses only test cache entries, never remote URLs.
         if self.queue.is_empty() && root.join("replay.json").is_file() {
             if let Some(tracks) = crate::bench::cached_tracks(root) {
@@ -125,7 +153,15 @@ impl App {
         if self.audio.is_active() && !self.player.loading && !self.audio.is_paused() {
             self.player.position = self.audio.position().as_secs_f64();
         }
-        if self.audio.is_active() && self.audio.is_finished() && !self.player.loading {
+        if let Some(error) = self.audio.take_error() {
+            self.audio.stop();
+            self.player.loading = false;
+            self.player.downloading_id = None;
+            self.toast(
+                format!("Не удалось воспроизвести: {error}"),
+                ToastKind::Error,
+            );
+        } else if self.audio.is_active() && self.audio.is_finished() && !self.player.loading {
             self.next_track(true);
         }
 

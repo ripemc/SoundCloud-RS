@@ -7,6 +7,7 @@ mod playlists;
 pub(super) mod profile;
 mod queue;
 mod search;
+pub(in crate::app) mod settings;
 mod showcase;
 mod subscriptions;
 mod tracks;
@@ -266,7 +267,19 @@ impl App {
         let ctx = ui.ctx().clone();
         let font = FontId::proportional(13.0);
         let left_w = 260.0;
-        let profile_w = if self.session.is_some() { 30.0 } else { 76.0 };
+        let profile_hover_id = Id::unique("account-profile-hover");
+        let profile_hovered =
+            ctx.data(|d| d.get_temp::<bool>(profile_hover_id).unwrap_or_default());
+        let profile_t = if self.session.is_some() {
+            ctx.animate_bool_with_time(profile_hover_id.with("anim"), profile_hovered, 0.22)
+        } else {
+            0.0
+        };
+        let profile_w = if self.session.is_some() {
+            30.0 + profile::PROFILE_EXPAND * profile_t
+        } else {
+            76.0
+        };
         let right_w = 190.0 + profile_w;
         let window_w = ui.available_width();
         let bar_width = (window_w - 20.0).max(300.0);
@@ -566,7 +579,7 @@ impl App {
                             self.backend.cache_size(false);
                         }
                         if self.session.is_some() {
-                            self.account_avatar(ui);
+                            self.account_avatar(ui, profile_t);
                         } else if ui
                             .add(
                                 egui::Button::new(
@@ -851,7 +864,7 @@ impl App {
 
 const PLAYER_VOLUME_BASE_W: f32 = 110.0;
 const PLAYER_VOLUME_EXTRA_W: f32 = 80.0;
-const SETTINGS_VOLUME_BASE_W: f32 = 140.0;
+
 const SETTINGS_VOLUME_EXTRA_W: f32 = 85.0;
 const VOLUME_RAIL_PAD: f32 = 8.0;
 const VOLUME_LOW_UNITS: f32 = 5.0;

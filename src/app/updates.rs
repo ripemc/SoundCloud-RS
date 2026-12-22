@@ -1,4 +1,6 @@
+use super::ui::settings::{Icon, Row, group};
 use super::*;
+use crate::icons;
 use crate::update::{self, Package, Release};
 use std::sync::{
     Arc,
@@ -237,62 +239,103 @@ impl App {
         }
     }
     pub(in crate::app) fn update_settings(&mut self, ui: &mut Ui) {
-        if ui
-            .checkbox(
-                &mut self.settings.auto_update,
-                "Загружать и устанавливать автоматически",
+        group(ui, |ui| {
+            if Row::new(
+                Icon::Glyph(icons::REPEAT),
+                "Автообновление",
+                "Доиграть трек, перенести очередь и запуститься свёрнутым",
             )
-            .changed()
-        {
-            self.settings_dirty = true;
-            if !self.settings.auto_update
-                && self.updates.automatic
-                && self.updates.ready.take().is_some()
+            .toggle(ui, &mut self.settings.auto_update)
             {
-                self.updates.status = "Автообновление отключено".into();
+                self.settings_dirty = true;
+                if !self.settings.auto_update
+                    && self.updates.automatic
+                    && self.updates.ready.take().is_some()
+                {
+                    self.updates.status = "Автообновление отключено".into();
+                }
+                if self.settings.auto_update
+                    && self.updates.release.as_ref().is_some_and(|r| r.signed)
+                {
+                    self.fetch_update(ui.ctx(), true, true);
+                }
             }
-            if self.settings.auto_update && self.updates.release.as_ref().is_some_and(|r| r.signed)
-            {
-                self.fetch_update(ui.ctx(), true, true);
+            self.settings_dirty |= Row::new(
+                Icon::Glyph(icons::BROADCAST),
+                "Обновления через WARP",
+                "Для проверки и загрузки нужен активный туннель",
+            )
+            .toggle(ui, &mut self.settings.update_warp);
+        });
+        group(ui, |ui| {
+            let enabled = self.updates.rx.is_none() && self.updates.ready.is_none();
+            let detail = if self.updates.status.is_empty() {
+                concat!("Установлена версия ", env!("CARGO_PKG_VERSION"))
+            } else {
+                self.updates.status.as_str()
+            };
+            let clicked = ui
+                .add_enabled_ui(enabled, |ui| {
+                    Row::new(
+                        Icon::Glyph(icons::ARROW_CLOCKWISE),
+                        "Проверить обновления",
+                        detail,
+                    )
+                    .action(ui)
+                })
+                .inner;
+            if clicked {
+                self.fetch_update(ui.ctx(), false, false);
             }
-        }
-        ui.small("Плеер доиграет трек, перенесёт очередь и запустится свёрнутым.");
-        self.settings_dirty |= ui
-            .checkbox(
-                &mut self.settings.update_warp,
-                "Скачивать обновления через WARP",
-            )
-            .changed();
-        ui.small("Также для проверки версии. Требуется работающий WARP в разделе «Сеть».");
-        if ui
-            .add_enabled(
-                self.updates.rx.is_none() && self.updates.ready.is_none(),
-                egui::Button::new("Проверить обновления"),
-            )
-            .clicked()
-        {
-            self.fetch_update(ui.ctx(), false, false);
-        }
-        ui.label(&self.updates.status);
+        });
         self.update_controls(ui);
     }
     fn update_controls(&mut self, ui: &mut Ui) {
         let u = &mut self.updates;
         let Some(r) = &u.release else { return };
         let mut start = false;
-        ui.horizontal(|ui| {
-            let enabled = r.signed && u.rx.is_none() && u.ready.is_none();
-            start |= ui
-                .add_enabled(enabled, egui::Button::new(format!("Версия {}", r.version)))
-                .clicked();
-            if ui.button("Что нового").clicked() {
-                u.notes = !u.notes;
-            }
-            start |= ui
-                .add_enabled(enabled, egui::Button::new("↓"))
-                .on_hover_text("Скачать и установить")
-                .clicked();
-        });
+        if self.settings_open {
+            group(ui, |ui| {
+                let enabled = r.signed && u.rx.is_none() && u.ready.is_none();
+                start = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        Row::new(
+                            Icon::Glyph(icons::DOWN),
+                            "Скачать и установить",
+                            &format!("Версия {}", r.version),
+                        )
+                        .action(ui)
+                    })
+                    .inner;
+                if Row::new(
+                    Icon::Glyph(icons::INFO),
+                    "Что нового",
+                    if u.notes {
+                        "Скрыть список изменений"
+                    } else {
+                        "Показать список изменений"
+                    },
+                )
+                .action(ui)
+                {
+                    u.notes = !u.notes;
+                }
+            });
+        } else {
+            ui.horizontal(|ui| {
+                let enabled = r.signed && u.rx.is_none() && u.ready.is_none();
+                start |= ui
+                    .add_enabled(enabled, egui::Button::new(format!("Версия {}", r.version)))
+                    .clicked();
+                if ui.button("Что нового").clicked() {
+                    u.notes = !u.notes;
+                }
+                start |= ui
+                    .add_enabled(enabled, egui::Button::new("↓"))
+                    .on_hover_text("Скачать и установить")
+                    .clicked();
+            });
+        }
         if u.rx.is_some() && r.size > 0 {
             ui.add(
                 egui::ProgressBar::new(u.progress.load(Ordering::Relaxed) as f32 / r.size as f32)

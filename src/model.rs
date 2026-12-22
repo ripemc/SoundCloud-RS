@@ -157,8 +157,10 @@ impl Transcoding {
     }
 
     pub fn is_hls_aac(&self) -> bool {
-        self.format.protocol == "hls"
-            && (self.format.mime_type.contains("mp4") || self.format.mime_type.contains("aac"))
+        matches!(
+            self.format.protocol.as_str(),
+            "hls" | "ctr-encrypted-hls" | "cbc-encrypted-hls"
+        ) && (self.format.mime_type.contains("mp4") || self.format.mime_type.contains("aac"))
     }
 }
 
@@ -285,7 +287,6 @@ impl Track {
                 .any(|t| t.is_progressive_mp3() || t.is_hls_mp3() || t.is_hls_aac())
         })
     }
-
     pub fn cache_key(&self) -> String {
         let modified: String = self
             .last_modified
@@ -311,10 +312,27 @@ impl Track {
             return Vec::new();
         };
         let list = &media.transcodings;
+        let mut aac: Vec<&Transcoding> = list.iter().filter(|t| t.is_hls_aac()).collect();
+        aac.sort_by_key(|t| {
+            let preset = match t.preset.as_str() {
+                "aac_160k" => 0u8,
+                "aac_96k" => 1,
+                _ => 2,
+            };
+            // Prefer clear HLS, then CENC (ctr) which Windows PlayReady handles
+            // natively; cbcs/FairPlay-only playlists are the last resort.
+            let proto = match t.format.protocol.as_str() {
+                "hls" => 0u8,
+                "ctr-encrypted-hls" => 1,
+                "cbc-encrypted-hls" => 2,
+                _ => 3,
+            };
+            (preset, proto)
+        });
         let mut out: Vec<&Transcoding> = Vec::new();
+        out.extend(aac);
         out.extend(list.iter().filter(|t| t.is_progressive_mp3()));
         out.extend(list.iter().filter(|t| t.is_hls_mp3()));
-        out.extend(list.iter().filter(|t| t.is_hls_aac()));
         out
     }
 }

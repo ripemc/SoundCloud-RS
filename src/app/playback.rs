@@ -48,6 +48,8 @@ impl App {
     pub(super) fn reset_queue_tail(&mut self) {
         self.backend.cancel_tail();
         self.queue_seq.advance();
+        self.prepared = None;
+        self.prefetch_target = None;
     }
 
     pub(super) fn play_collection(&mut self, mut tracks: Vec<Track>, shuffle: bool) {
@@ -113,7 +115,19 @@ impl App {
     }
 
     pub(super) fn start_download(&mut self, track: Track) {
+        self.prefetch_target = None;
         self.player.track = Some(Rc::new(track.clone()));
+        if let Some((id, prepared)) = self.prepared.take() {
+            if id == track.id && prepared.path.is_file() {
+                self.player.loading = true;
+                self.player.downloading_id = None;
+                self.player.received = 0;
+                self.player.total = None;
+                self.player.position = 0.0;
+                self.finish_download(&prepared.path, prepared.duration_ms, prepared.protected);
+                return;
+            }
+        }
         self.player.loading = true;
         self.player.downloading_id = Some(track.id);
         self.player.received = 0;
@@ -122,11 +136,18 @@ impl App {
         self.backend.download(track);
     }
 
-    pub(super) fn finish_download(&mut self, path: &PathBuf, duration_ms: u64) {
-        match self
-            .audio
-            .play_file(path, Duration::from_millis(duration_ms.max(1)))
-        {
+    pub(super) fn finish_download(
+        &mut self,
+        path: &PathBuf,
+        duration_ms: u64,
+        protected: Option<crate::playready::ProtectedAudio>,
+    ) {
+        let duration = Duration::from_millis(duration_ms.max(1));
+        let result = match protected {
+            Some(player) => self.audio.play_protected(player, path, duration),
+            None => self.audio.play_file(path, duration),
+        };
+        match result {
             Ok(()) => {
                 self.player.loading = false;
                 self.player.downloading_id = None;
@@ -143,6 +164,7 @@ impl App {
     }
 
     pub(super) fn prefetch_next(&mut self) {
+        self.prefetch_target = None;
         if self.repeat == Repeat::One || self.queue.len() < 2 {
             return;
         }
@@ -154,9 +176,25 @@ impl App {
             None
         };
         if let Some(i) = next {
-            if self.current_is(self.queue[i].id) {
+            let id = self.queue[i].id;
+            if self.current_is(id) {
                 return;
             }
+            if self
+                .prepared
+                .as_ref()
+                .is_some_and(|(ready, _)| *ready == id)
+            {
+                return;
+            }
+            if self
+                .prepared
+                .as_ref()
+                .is_some_and(|(ready, _)| *ready != id)
+            {
+                self.prepared = None;
+            }
+            self.prefetch_target = Some(id);
             self.backend.download(self.queue[i].clone());
         }
     }
@@ -184,7 +222,12 @@ impl App {
             return;
         }
         if self.shuffle {
-            if let Some(i) = self.random_other_index() {
+            let prefetched = self.prepared.as_ref().and_then(|(id, _)| {
+                self.queue
+                    .iter()
+                    .position(|t| t.id == *id && !self.is_disliked(t.id))
+            });
+            if let Some(i) = prefetched.or_else(|| self.random_other_index()) {
                 self.queue_pos = i;
                 self.start_current();
             } else if auto {

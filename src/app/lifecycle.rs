@@ -8,14 +8,19 @@ impl App {
         theme::install(ctx);
 
         let paths = AppPaths::discover();
-        let settings = Settings::load(&paths.settings_file());
+        let mut settings = Settings::load(&paths.settings_file());
         let fresh = crate::auth::now_unix() - settings.client_id_at < 7 * 24 * 3600;
-        let client_id = settings
+        let stored_client_id = settings
             .client_id
             .clone()
-            .filter(|id| id.len() >= 20)
+            .filter(|id| id.len() >= 20 && id != client_id::LEGACY_CLIENT_ID);
+        let client_id = stored_client_id
+            .clone()
             .filter(|_| fresh)
             .unwrap_or_else(|| client_id::FALLBACK_CLIENT_ID.to_string());
+        if stored_client_id.is_none() {
+            settings.client_id = None;
+        }
 
         let api = ApiClient::new(
             client_id.clone(),
@@ -78,6 +83,8 @@ impl App {
             shuffle: false,
             repeat: Repeat::Off,
             player: PlayerState::default(),
+            prepared: None,
+            prefetch_target: None,
             login: LoginUi::default(),
             updates: Default::default(),
             settings_tab: 0,
@@ -130,12 +137,14 @@ impl App {
             }
         }
 
-        if app.settings.client_id.is_none()
-            || crate::auth::now_unix() - app.settings.client_id_at > 7 * 24 * 3600
-        {
-            app.backend.discover_client_id();
-        }
+        // Always refresh the web API client id in the background; a stored id
+        // may be an old SoundCloud value that only exposes MP3 transcodings
+        // which answer 404 for protected tracks.
+        app.backend.discover_client_id();
 
+        // Warm PlayReady/PMP in the background so the first protected track
+        // does not stall on the cold CDM/trusted-input initialization.
+        crate::playready::start_prewarm(app.paths.data.join("playready"), app.paths.audio.clone());
         // Library sections are requested once the initial route is known.
         app.backend.trim_cache(app.settings.cache_limit_mb);
         #[cfg(feature = "playback-bench")]

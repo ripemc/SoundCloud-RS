@@ -1,93 +1,61 @@
 use anyhow::{Context, Result, anyhow};
 use reqwest::Client;
-use url::Url;
+use serde::Deserialize;
 
-pub const FALLBACK_CLIENT_ID: &str = "cmBYJoehwPPHLkKD9pjZXL0lIPgeYNb2";
-const AUTH_HOST: &str = "https://secure.soundcloud.com";
+pub const FALLBACK_CLIENT_ID: &str = "QhVEWrrJKvW4uSU5u5EoI0FTXYUGzy5k";
+/// OAuth client id used by SoundCloud's authorize/token endpoints. It is
+/// separate from the expiring web API client id above: the web client id
+/// returns the modern AAC/CENC metadata, while this id owns the
+/// `secure.soundcloud.com/oauth2_callback` redirect registration.
+pub const OAUTH_CLIENT_ID: &str = "cmBYJoehwPPHLkKD9pjZXL0lIPgeYNb2";
+/// Old API client id from 0.1.0. SoundCloud now answers it with legacy
+/// metadata that omits the CENC AAC transcodings, so stored API ids must be
+/// refreshed instead of reused.
+pub const LEGACY_CLIENT_ID: &str = OAUTH_CLIENT_ID;
+const WEB_HOME: &str = "https://soundcloud.com/";
 
-/// The web player's public client id is embedded in SoundCloud's auth bundle.
-/// Fetch it at runtime instead of baking a value that may rotate.
-pub async fn discover(client: &Client) -> Result<String> {
-    let mut last_err = None;
-    for page in ["/signin", "/authorize"] {
-        match discover_from_page(client, page).await {
-            Ok(id) => return Ok(id),
-            Err(e) => last_err = Some(e),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| anyhow!("client_id not found")))
+pub fn stored_or_fallback(id: Option<&str>) -> String {
+    id.filter(|v| v.len() >= 20 && *v != LEGACY_CLIENT_ID)
+        .unwrap_or(FALLBACK_CLIENT_ID)
+        .to_string()
 }
 
-async fn discover_from_page(client: &Client, page: &str) -> Result<String> {
-    let url = format!("{AUTH_HOST}{page}");
+/// Fetches the current public web API client id from SoundCloud's page
+/// hydration. This is the id that exposes AAC/CENC transcodings in track
+/// metadata and stream resolution.
+pub async fn discover(client: &Client) -> Result<String> {
+    discover_from_hydration(client).await
+}
+
+async fn discover_from_hydration(client: &Client) -> Result<String> {
     let html = client
-        .get(&url)
+        .get(WEB_HOME)
         .send()
         .await
-        .with_context(|| format!("GET {url}"))?
+        .with_context(|| format!("GET {WEB_HOME}"))?
         .error_for_status()?;
-
-    let html = String::from_utf8(crate::api::bounded_body(html, 1024 * 1024).await?)?;
-    let mut scripts = Vec::new();
-    for src in script_sources(&html) {
-        let Ok(u) = Url::parse(&src) else { continue };
-        if u.scheme() != "https" {
-            continue;
-        }
-        let host_ok = u
-            .host_str()
-            .is_some_and(|h| h == "secure.sndcdn.com" || h == "secure.soundcloud.com");
-        if !host_ok {
-            continue;
-        }
-        let path = u.path();
-        if path.contains("app-") || path.contains("web_auth-") {
-            scripts.push(u);
-        }
-    }
-
-    for script in scripts {
-        let js = client
-            .get(script.as_str())
-            .send()
-            .await
-            .with_context(|| format!("GET {script}"))?
-            .error_for_status()?;
-        let js = String::from_utf8(crate::api::bounded_body(js, 8 * 1024 * 1024).await?)?;
-        if let Some(id) = extract_client_id(&js) {
-            return Ok(id);
-        }
-    }
-    Err(anyhow!("client_id not found on {page}"))
+    let html = String::from_utf8(crate::api::bounded_body(html, 2 * 1024 * 1024).await?)?;
+    extract_hydration_client_id(&html)
+        .ok_or_else(|| anyhow!("apiClient id not found in web hydration"))
 }
 
-fn script_sources(html: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = html;
-    while let Some(pos) = rest.find("src=\"") {
-        rest = &rest[pos + 5..];
-        if let Some(end) = rest.find('"') {
-            out.push(rest[..end].to_string());
-            rest = &rest[end + 1..];
-        } else {
-            break;
+fn extract_hydration_client_id(html: &str) -> Option<String> {
+    let marker = "window.__sc_hydration";
+    let pos = html.find(marker)?;
+    let rest = &html[pos + marker.len()..];
+    let start = rest.find('[')?;
+    let mut de = serde_json::Deserializer::from_str(&rest[start..]);
+    let value = serde_json::Value::deserialize(&mut de).ok()?;
+    for item in value.as_array()? {
+        if item.get("hydratable").and_then(|v| v.as_str()) != Some("apiClient") {
+            continue;
         }
-    }
-    out
-}
-
-fn extract_client_id(js: &str) -> Option<String> {
-    for needle in ["client_id:\"", "client_id=\"", "client_id=", "clientId:\""] {
-        let mut rest = js;
-        while let Some(pos) = rest.find(needle) {
-            rest = &rest[pos + needle.len()..];
-            let candidate: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric())
-                .collect();
-            if (20..=64).contains(&candidate.len()) {
-                return Some(candidate);
-            }
+        let id = item
+            .get("data")
+            .and_then(|v| v.get("id"))
+            .and_then(|v| v.as_str())?;
+        if (20..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Some(id.to_string());
         }
     }
     None
@@ -98,20 +66,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_id() {
-        let js = r#"fetch("https://secure.soundcloud.com/oauth/token",{client_id:"cmBYJoehwPPHLkKD9pjZXL0lIPgeYNb2"})"#;
+    fn parses_hydration() {
+        let html = r#"<script>window.__sc_hydration = [{"hydratable":"apiClient","data":{"id":"QhVEWrrJKvW4uSU5u5EoI0FTXYUGzy5k","isExpiring":true}}];</script>"#;
         assert_eq!(
-            extract_client_id(js).as_deref(),
-            Some("cmBYJoehwPPHLkKD9pjZXL0lIPgeYNb2")
+            extract_hydration_client_id(html).as_deref(),
+            Some("QhVEWrrJKvW4uSU5u5EoI0FTXYUGzy5k")
         );
     }
 
     #[test]
-    fn parses_scripts() {
-        let html = r#"<script crossorigin src="https://secure.sndcdn.com/app-123.js"></script>"#;
+    fn stored_legacy_api_id_is_not_reused() {
         assert_eq!(
-            script_sources(html),
-            vec!["https://secure.sndcdn.com/app-123.js"]
+            stored_or_fallback(Some(OAUTH_CLIENT_ID)),
+            FALLBACK_CLIENT_ID
+        );
+        assert_eq!(
+            stored_or_fallback(Some(FALLBACK_CLIENT_ID)),
+            FALLBACK_CLIENT_ID
         );
     }
 }

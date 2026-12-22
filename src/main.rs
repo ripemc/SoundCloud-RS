@@ -14,6 +14,7 @@ mod d3d;
 mod datadome;
 mod dislikes;
 mod firefox;
+mod fmp4;
 mod hls;
 mod icons;
 mod images;
@@ -27,6 +28,8 @@ mod model;
 mod netcheck;
 mod paths;
 mod playlist;
+mod playready;
+mod playready_win;
 mod profile;
 mod secure;
 mod shell;
@@ -410,10 +413,7 @@ fn run_import_token(file: &str) -> eframe::Result {
 fn run_import_token_value(token: String) -> eframe::Result {
     let paths = paths::AppPaths::discover();
     let settings = paths::Settings::load(&paths.settings_file());
-    let client_id = settings
-        .client_id
-        .filter(|id| id.len() >= 20)
-        .unwrap_or_else(|| FALLBACK_CLIENT_ID.to_string());
+    let client_id = client_id::stored_or_fallback(settings.client_id.as_deref());
     if token.len() < 16 {
         println!("token is too short");
         std::process::exit(1);
@@ -463,10 +463,7 @@ fn run_import_token_value(token: String) -> eframe::Result {
 fn run_login_test() -> eframe::Result {
     let paths = paths::AppPaths::discover();
     let settings = paths::Settings::load(&paths.settings_file());
-    let client_id = settings
-        .client_id
-        .filter(|id| id.len() >= 20)
-        .unwrap_or_else(|| FALLBACK_CLIENT_ID.to_string());
+    let client_id = client_id::stored_or_fallback(settings.client_id.as_deref());
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -520,10 +517,7 @@ fn run_net_check() -> eframe::Result {
     let paths = paths::AppPaths::discover();
     let settings = paths::Settings::load(&paths.settings_file());
     let api = ApiClient::new(
-        settings
-            .client_id
-            .clone()
-            .unwrap_or_else(|| FALLBACK_CLIENT_ID.to_string()),
+        client_id::stored_or_fallback(settings.client_id.as_deref()),
         settings.bypass,
         settings.warp.then(|| paths.warp_file()),
     )

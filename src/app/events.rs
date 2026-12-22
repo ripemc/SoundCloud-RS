@@ -422,9 +422,20 @@ impl App {
                     id,
                     path,
                     duration_ms,
+                    protected,
                 } => {
                     if self.player.accepts_download(id) {
-                        self.finish_download(&path, duration_ms);
+                        self.finish_download(&path, duration_ms, protected);
+                    } else if self.prefetch_target == Some(id) {
+                        self.prefetch_target = None;
+                        self.prepared = Some((
+                            id,
+                            PreparedTrack {
+                                path,
+                                duration_ms,
+                                protected,
+                            },
+                        ));
                     }
                 }
                 AppEvent::TrackError { id, message } => {
@@ -441,6 +452,8 @@ impl App {
                                 .and_then(|t| t.permalink_url.clone())
                                 .filter(|url| crate::shell::track_link(url));
                         }
+                    } else if self.prefetch_target == Some(id) {
+                        self.prefetch_target = None;
                     }
                 }
                 AppEvent::ImageReady { url, image } => {

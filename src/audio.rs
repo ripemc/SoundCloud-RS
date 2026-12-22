@@ -13,6 +13,7 @@ pub const VOLUME_MAX: f32 = 1.0;
 
 pub struct AudioEngine {
     player: Option<Player>,
+    protected: Option<crate::playready::ProtectedAudio>,
     sink: Option<MixerDeviceSink>,
     volume: f32,
     duration: Duration,
@@ -21,6 +22,7 @@ impl AudioEngine {
     pub fn new(volume: f32) -> Self {
         Self {
             player: None,
+            protected: None,
             sink: None,
             volume: volume.clamp(VOLUME_MIN, VOLUME_MAX),
             duration: Duration::ZERO,
@@ -29,6 +31,9 @@ impl AudioEngine {
     pub fn play_file(&mut self, path: &Path, duration: Duration) -> Result<()> {
         #[cfg(feature = "playback-bench")]
         crate::bench::sample("audio_start");
+        if let Some(mut protected) = self.protected.take() {
+            protected.stop();
+        }
         if self.sink.is_none() {
             self.sink = Some(
                 rodio::DeviceSinkBuilder::open_default_sink()
@@ -54,7 +59,33 @@ impl AudioEngine {
         Ok(())
     }
 
+    pub fn play_protected(
+        &mut self,
+        mut protected: crate::playready::ProtectedAudio,
+        path: &Path,
+        duration: Duration,
+    ) -> Result<()> {
+        if let Some(p) = &self.player {
+            p.stop();
+        }
+        self.player = None;
+        self.sink = None;
+        if let Some(mut old) = self.protected.take() {
+            old.stop();
+        }
+        if let Err(e) = protected.load(path, duration, self.volume) {
+            protected.stop();
+            return Err(e);
+        }
+        self.protected = Some(protected);
+        self.duration = duration;
+        Ok(())
+    }
+
     pub fn stop(&mut self) {
+        if let Some(mut protected) = self.protected.take() {
+            protected.stop();
+        }
         if let Some(p) = &self.player {
             p.stop();
         }
@@ -69,18 +100,32 @@ impl AudioEngine {
     }
 
     pub fn pause(&self) {
+        if let Some(p) = &self.protected {
+            p.pause();
+        }
         if let Some(p) = &self.player {
             p.pause();
         }
     }
 
     pub fn resume(&self) {
+        if let Some(p) = &self.protected {
+            p.resume();
+        }
         if let Some(p) = &self.player {
             p.play();
         }
     }
 
     pub fn toggle(&mut self) {
+        if self.protected.is_some() {
+            if self.is_paused() {
+                self.resume();
+            } else {
+                self.pause();
+            }
+            return;
+        }
         if let Some(p) = &self.player {
             if p.is_paused() {
                 p.play();
@@ -91,11 +136,17 @@ impl AudioEngine {
     }
 
     pub fn is_paused(&self) -> bool {
+        if let Some(p) = &self.protected {
+            return p.is_paused();
+        }
         self.player.as_ref().is_some_and(|p| p.is_paused())
     }
 
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(VOLUME_MIN, VOLUME_MAX);
+        if let Some(p) = &self.protected {
+            p.set_volume(self.volume);
+        }
         if let Some(p) = &self.player {
             p.set_volume(self.volume);
         }
@@ -106,6 +157,10 @@ impl AudioEngine {
     }
 
     pub fn seek(&self, pos: Duration) -> Result<()> {
+        if let Some(p) = &self.protected {
+            p.seek(pos.min(self.duration));
+            return Ok(());
+        }
         let p = self
             .player
             .as_ref()
@@ -115,6 +170,9 @@ impl AudioEngine {
     }
 
     pub fn position(&self) -> Duration {
+        if let Some(p) = &self.protected {
+            return p.position().min(self.duration);
+        }
         self.player
             .as_ref()
             .map(|p| p.get_pos())
@@ -126,7 +184,14 @@ impl AudioEngine {
         self.duration
     }
 
+    pub fn take_error(&self) -> Option<String> {
+        self.protected.as_ref().and_then(|p| p.take_error())
+    }
+
     pub fn is_finished(&self) -> bool {
+        if let Some(p) = &self.protected {
+            return p.is_finished();
+        }
         match &self.player {
             Some(p) => p.empty() && !p.is_paused(),
             None => false,
@@ -134,7 +199,7 @@ impl AudioEngine {
     }
 
     pub fn is_active(&self) -> bool {
-        self.player.is_some()
+        self.protected.is_some() || self.player.is_some()
     }
 }
 
@@ -142,6 +207,7 @@ impl AudioEngine {
 fn idle_audio_has_no_device() {
     let engine = AudioEngine::new(0.5);
     assert!(engine.sink.is_none());
+    assert!(engine.protected.is_none());
     assert_eq!(engine.volume(), 0.5);
 }
 
@@ -163,7 +229,7 @@ fn silent_playback_pause_seek_resume() {
     wav.extend(b"data");
     wav.extend(size.to_le_bytes());
     wav.resize(wav.len() + size as usize, 0);
-    std::fs::write(&path, wav).unwrap();
+    std::fs::write(&path, &wav).unwrap();
     let mut engine = AudioEngine::new(0.0);
     engine.play_file(&path, Duration::from_secs(6)).unwrap();
     std::thread::sleep(Duration::from_millis(450));

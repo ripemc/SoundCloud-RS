@@ -1,0 +1,85 @@
+pub fn be32(b: &[u8], o: usize) -> Option<u32> {
+    b.get(o..o.checked_add(4)?)
+        .map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+pub struct BoxRef {
+    pub typ: [u8; 4],
+    pub start: usize,
+    pub body: usize,
+    pub end: usize,
+}
+
+impl BoxRef {
+    pub fn is(&self, t: &str) -> bool {
+        self.typ.as_slice() == t.as_bytes()
+    }
+}
+
+fn box_size(b: &[u8], off: usize, end: usize) -> Option<(usize, usize)> {
+    let mut size = be32(b, off)? as usize;
+    let mut hdr = 8;
+    if size == 1 {
+        let high = be32(b, off.checked_add(8)?)? as u64;
+        let low = be32(b, off.checked_add(12)?)? as u64;
+        size = usize::try_from((high << 32) | low).ok()?;
+        hdr = 16;
+    } else if size == 0 {
+        size = end.checked_sub(off)?;
+    }
+    (size >= hdr && off.checked_add(size)? <= end).then_some((size, hdr))
+}
+
+pub fn boxes(b: &[u8], start: usize, end: usize) -> Vec<BoxRef> {
+    let end = end.min(b.len());
+    let mut out = Vec::new();
+    let mut off = start;
+    while off + 8 <= end {
+        let Some((size, hdr)) = box_size(b, off, end) else {
+            break;
+        };
+        let typ: [u8; 4] = b[off + 4..off + 8].try_into().unwrap();
+        out.push(BoxRef {
+            typ,
+            start: off,
+            body: off + hdr,
+            end: off + size,
+        });
+        off += size;
+    }
+    out
+}
+
+/// Reads the PlayReady PSSH box from the beginning of a cached fMP4 file
+/// without requiring a network playlist/init segment.
+pub fn playready_pssh_file(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 8];
+    file.read_exact(&mut head).ok()?;
+    if !matches!(&head[4..8], b"ftyp" | b"styp") {
+        return None;
+    }
+    let mut prefix = head.to_vec();
+    file.take(4 * 1024 * 1024 - 8)
+        .read_to_end(&mut prefix)
+        .ok()?;
+    playready_pssh(&prefix)
+}
+
+/// Find the first PlayReady PSSH box in an init segment.
+pub fn playready_pssh(init: &[u8]) -> Option<Vec<u8>> {
+    const PLAYREADY: [u8; 16] = [
+        0x9a, 0x04, 0xf0, 0x79, 0x98, 0x40, 0x42, 0x86, 0xab, 0x92, 0xe6, 0x5b, 0xe0, 0x88, 0x5f,
+        0x95,
+    ];
+    let moov = boxes(init, 0, init.len())
+        .into_iter()
+        .find(|b| b.is("moov"))?;
+    for x in boxes(init, moov.body, moov.end) {
+        if x.is("pssh") && x.end >= x.body + 20 && init[x.body + 4..x.body + 20] == PLAYREADY {
+            return Some(init[x.start..x.end].to_vec());
+        }
+    }
+    None
+}

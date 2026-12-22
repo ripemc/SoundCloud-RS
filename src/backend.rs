@@ -8,14 +8,16 @@ use crossbeam_channel::Sender;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
 
-use crate::api::{ApiClient, ApiError, StreamKind};
+use crate::api::{ApiClient, ApiError, StreamKind, StreamSource};
 use crate::auth::{self, Session};
 use crate::client_id;
+use crate::fmp4;
 use crate::hls;
 use crate::model::{
     Collection, LatestRelease, Me, Playlist, Track, User, UserLite, UserProfileData,
 };
 use crate::paths::AppPaths;
+use crate::playready::ProtectedAudio;
 
 #[derive(Clone)]
 pub struct EventSink {
@@ -178,6 +180,7 @@ pub enum AppEvent {
         id: u64,
         path: PathBuf,
         duration_ms: u64,
+        protected: Option<ProtectedAudio>,
     },
     TrackDownloading {
         id: u64,
@@ -906,20 +909,29 @@ impl Backend {
         let sem = self.download_sem.clone();
         let in_flight = self.in_flight.clone();
         self.rt.spawn(async move {
-            let dest = paths.audio.join(track.cache_key());
-            let result = if dest.is_file() && file_len(&dest) > 1024 {
-                Ok(())
+            let base = paths.audio.join(track.cache_key());
+            let mp4_dest = base.with_extension("mp4");
+            let protected_hint = track
+                .supported_transcodings()
+                .first()
+                .is_some_and(|t| t.format.protocol == "ctr-encrypted-hls");
+            let mp4_cached = mp4_dest.is_file() && file_len(&mp4_dest) > 1024;
+            let mp3_cached = base.is_file() && file_len(&base) > 1024;
+            let mp3_encrypted = mp3_cached && is_iso_bmff_file(&base);
+            let store_path = paths.data.join("playready");
+            let result = if mp3_cached && !mp3_encrypted && !protected_hint && !mp4_cached {
+                // A cached clear play/repeat must not wait on a stalled prefetch.
+                Ok((base, None))
             } else {
-                // A cached play/repeat must not wait on a stalled prefetch.
                 let _permit = sem.acquire().await.ok();
                 tx.send(AppEvent::TrackDownloading { id });
-                let first = download_track(&api, &track, &dest, &tx).await;
+                let first = download_track(&api, &track, &paths.audio, &tx, &store_path).await;
                 // Retry a transient transport failure once. Never replay
                 // account operations, HTTP denials, local I/O or size errors.
                 if first.as_ref().is_err_and(transient_audio_error) {
                     tokio::time::sleep(Duration::from_millis(650)).await;
                     tx.send(AppEvent::TrackDownloading { id });
-                    download_track(&api, &track, &dest, &tx).await
+                    download_track(&api, &track, &paths.audio, &tx, &store_path).await
                 } else {
                     first
                 }
@@ -927,11 +939,12 @@ impl Backend {
             // A ready/error handler may request the same id again immediately.
             in_flight.lock().unwrap().remove(&id);
             match result {
-                Ok(()) => {
+                Ok((path, protected)) => {
                     tx.send(AppEvent::TrackReady {
                         duration_ms: track.duration_ms(),
                         id,
-                        path: dest,
+                        path,
+                        protected,
                     });
                 }
                 Err(e) => {
@@ -1130,8 +1143,38 @@ fn decode_image(bytes: Vec<u8>) -> Result<egui::ColorImage> {
     ))
 }
 
-async fn download_track(api: &ApiClient, track: &Track, dest: &Path, tx: &EventSink) -> Result<()> {
+async fn download_track(
+    api: &ApiClient,
+    track: &Track,
+    cache_dir: &Path,
+    tx: &EventSink,
+    store_path: &Path,
+) -> Result<(PathBuf, Option<ProtectedAudio>)> {
     let src = api.stream_source(track).await?;
+    let protected = src.kind == StreamKind::Hls && src.protocol == "ctr-encrypted-hls";
+    let mut dest = cache_dir.join(track.cache_key());
+    if protected {
+        dest.set_extension("mp4");
+        if let Some(cached_path) = adopt_cached_protected(cache_dir, track.id, &dest) {
+            dest = cached_path;
+        }
+    }
+    let cached = dest.is_file()
+        && file_len(&dest) > 1024
+        && (!protected || fmp4::playready_pssh_file(&dest).is_some());
+    if protected {
+        let player =
+            download_playready_hls(api, track, &src, &dest, tx, store_path, cached).await?;
+        return Ok((dest, Some(player)));
+    }
+    if src.kind == StreamKind::Hls && src.protocol.ends_with("encrypted-hls") {
+        return Err(anyhow!(
+            "защищённый поток SoundCloud (FairPlay) не поддерживается на Windows"
+        ));
+    }
+    if cached {
+        return Ok((dest, None));
+    }
     let part = dest.with_extension("part");
     let _ = tokio::fs::remove_file(&part).await;
     let result = match src.kind {
@@ -1141,12 +1184,12 @@ async fn download_track(api: &ApiClient, track: &Track, dest: &Path, tx: &EventS
     match result {
         Ok(()) => {
             if dest.exists() {
-                let _ = tokio::fs::remove_file(dest).await;
+                let _ = tokio::fs::remove_file(&dest).await;
             }
-            tokio::fs::rename(&part, dest)
+            tokio::fs::rename(&part, &dest)
                 .await
                 .context("finish download")?;
-            Ok(())
+            Ok((dest, None))
         }
         Err(e) => {
             let _ = tokio::fs::remove_file(&part).await;
@@ -1198,6 +1241,211 @@ async fn download_http(
         received,
         total,
     });
+    Ok(())
+}
+
+const PLAYREADY_LICENSE_URL: &str =
+    "https://license.media-streaming.soundcloud.cloud/playback/playready";
+
+async fn fetch_media(api: &ApiClient, url: &url::Url, max: usize) -> Result<Vec<u8>> {
+    if !crate::api::is_trusted_host(url.host_str().unwrap_or_default()) {
+        return Err(anyhow!("untrusted HLS host"));
+    }
+    let mut last = None;
+    for attempt in 0..3 {
+        match api.fetch_bytes(url.as_str(), max).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) => {
+                last = Some(e);
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_millis(250 * (attempt + 1))).await;
+                }
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow!("HLS request failed")))
+}
+
+async fn post_license(
+    api: &ApiClient,
+    url: &url::Url,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<Vec<u8>> {
+    if !crate::api::is_trusted_host(url.host_str().unwrap_or_default()) {
+        return Err(anyhow!("untrusted license host"));
+    }
+    let mut request = api
+        .http()
+        .post(url.clone())
+        .header("Origin", "https://soundcloud.com")
+        .header("Referer", "https://soundcloud.com/");
+    let mut has_content_type = false;
+    let mut has_soap_action = false;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("content-type") {
+            has_content_type = true;
+        }
+        if name.eq_ignore_ascii_case("soapaction") {
+            has_soap_action = true;
+        }
+        let header_name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .with_context(|| format!("invalid license header name {name}"))?;
+        let header_value = reqwest::header::HeaderValue::from_str(value)
+            .with_context(|| format!("invalid license header value for {name}"))?;
+        request = request.header(header_name, header_value);
+    }
+    if !has_content_type {
+        request = request.header("Content-Type", "text/xml; charset=utf-8");
+    }
+    if !has_soap_action {
+        request = request.header(
+            "SOAPAction",
+            "\"http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense\"",
+        );
+    }
+    let resp = request
+        .body(body.to_vec())
+        .send()
+        .await
+        .context("license request")?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        return Err(anyhow!("лицензия SoundCloud: HTTP {status}"));
+    }
+    crate::api::bounded_body(resp, 2 * 1024 * 1024)
+        .await
+        .context("license response")
+}
+
+async fn download_playready_hls(
+    api: &ApiClient,
+    track: &Track,
+    src: &StreamSource,
+    dest: &Path,
+    tx: &EventSink,
+    store_path: &Path,
+    cached: bool,
+) -> Result<ProtectedAudio> {
+    let token = src
+        .license_token
+        .as_deref()
+        .ok_or_else(|| anyhow!("DRM-поток без licenseAuthToken"))?;
+    let (init_bytes, segments, pssh) = if cached {
+        let path = dest.to_path_buf();
+        let pssh = tokio::task::spawn_blocking(move || fmp4::playready_pssh_file(&path))
+            .await
+            .context("read cached PlayReady PSSH")?
+            .ok_or_else(|| anyhow!("в кэше нет PlayReady PSSH"))?;
+        (Vec::new(), Vec::new(), pssh)
+    } else {
+        let mut playlist_url = url::Url::parse(&src.url)?;
+        let mut playlist = fetch_playlist(api, &playlist_url).await?;
+        if playlist.segments.is_empty() && !playlist.variants.is_empty() {
+            playlist_url = playlist.variants.remove(0);
+            playlist = fetch_playlist(api, &playlist_url).await?;
+        }
+        if playlist.segments.is_empty() {
+            return Err(anyhow!("HLS playlist is empty"));
+        }
+        let init_url = playlist
+            .init
+            .clone()
+            .ok_or_else(|| anyhow!("HLS DRM playlist has no init segment"))?;
+        let init_bytes = fetch_media(api, &init_url, 16 * 1024 * 1024).await?;
+        let pssh = fmp4::playready_pssh(&init_bytes)
+            .ok_or_else(|| anyhow!("в потоке нет PlayReady PSSH"))?;
+        (init_bytes, playlist.segments, pssh)
+    };
+
+    let store = store_path.to_path_buf();
+    let download_fut = async {
+        if cached {
+            return Ok(());
+        }
+        download_protected_fmp4(api, track.id, &init_bytes, segments, dest, tx).await
+    };
+    let prepare_fut = async {
+        tokio::task::spawn_blocking(move || {
+            crate::playready::ProtectedAudio::prepare(
+                pssh,
+                &store,
+                crate::playready::PLAYREADY_ORIGIN,
+            )
+        })
+        .await
+        .context("PlayReady prepare task")
+    };
+    let (download_result, prepare_result) = tokio::join!(download_fut, prepare_fut);
+    download_result?;
+    let (mut protected, challenge) = prepare_result??;
+    let request = crate::playready::parse_license_request(&challenge)?;
+    let mut license_url = url::Url::parse(PLAYREADY_LICENSE_URL)?;
+    license_url
+        .query_pairs_mut()
+        .append_pair("license_token", token);
+    let license = post_license(api, &license_url, &request.headers, &request.challenge).await?;
+    protected.update_license(license)?;
+    // Prepare the paused MediaEngine ahead of time, so starting the track
+    // later only needs the volume/Play handshake.
+    protected.preload(dest)?;
+    Ok(protected)
+}
+
+async fn download_protected_fmp4(
+    api: &ApiClient,
+    id: u64,
+    init_bytes: &[u8],
+    segments: Vec<url::Url>,
+    dest: &Path,
+    tx: &EventSink,
+) -> Result<()> {
+    let part = dest.with_extension("part");
+    let _ = tokio::fs::remove_file(&part).await;
+    let result = async {
+        let mut file = tokio::fs::File::create(&part).await?;
+        file.write_all(init_bytes).await?;
+        let mut received = init_bytes.len() as u64;
+        tx.send(AppEvent::DownloadProgress {
+            id,
+            received,
+            total: None,
+        });
+        for segment in segments {
+            if !crate::api::is_trusted_host(segment.host_str().unwrap_or_default()) {
+                return Err(anyhow!("untrusted HLS host"));
+            }
+            let buf = fetch_media(api, &segment, 32 * 1024 * 1024).await?;
+            received = received.saturating_add(buf.len() as u64);
+            if received > 512 * 1024 * 1024 {
+                return Err(anyhow!("audio file too large"));
+            }
+            file.write_all(&buf).await?;
+            tx.send(AppEvent::DownloadProgress {
+                id,
+                received,
+                total: None,
+            });
+        }
+        file.flush().await?;
+        if dest.exists() {
+            let _ = tokio::fs::remove_file(dest).await;
+        }
+        tokio::fs::rename(&part, dest)
+            .await
+            .context("finish download")?;
+        tx.send(AppEvent::DownloadProgress {
+            id,
+            received,
+            total: None,
+        });
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    if let Err(e) = result {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -1326,6 +1574,65 @@ async fn fetch_playlist(api: &ApiClient, url: &url::Url) -> Result<hls::Playlist
 
 fn file_len(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+fn is_iso_bmff_file(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 8];
+    if file.read_exact(&mut head).is_err() {
+        return false;
+    }
+    matches!(&head[4..8], b"ftyp" | b"styp")
+}
+
+/// Finds an existing encrypted fMP4 in the audio cache even if it has an
+/// older `.mp3` extension or a different `last_modified` suffix, and adopts it
+/// under the canonical `.mp4` cache name.
+fn adopt_cached_protected(cache_dir: &Path, id: u64, dest: &Path) -> Option<PathBuf> {
+    if dest.is_file() && file_len(dest) > 1024 && is_iso_bmff_file(dest) {
+        return Some(dest.to_path_buf());
+    }
+    let prefix = format!("{id}-");
+    let entries = std::fs::read_dir(cache_dir).ok()?;
+    let mut candidates: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_str()?;
+            if !name.starts_with(&prefix) {
+                return None;
+            }
+            if !matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("mp4" | "mp3")
+            ) {
+                return None;
+            }
+            if file_len(&path) <= 1024 || !is_iso_bmff_file(&path) {
+                return None;
+            }
+            Some(path)
+        })
+        .collect();
+    let found = candidates.drain(..).max_by_key(|path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .unwrap_or(std::time::UNIX_EPOCH)
+    })?;
+    if found == dest {
+        return Some(found);
+    }
+    if dest.exists() {
+        let _ = std::fs::remove_file(dest);
+    }
+    if std::fs::rename(&found, dest).is_ok() && is_iso_bmff_file(dest) {
+        Some(dest.to_path_buf())
+    } else {
+        Some(found)
+    }
 }
 
 fn refresh_failure(e: &anyhow::Error) -> AppEvent {
@@ -1616,5 +1923,108 @@ async fn finish_login(api: &ApiClient, tx: &EventSink, mut session: Session) {
             "Не удалось проверить профиль. {}",
             human_error(&e)
         ))),
+    }
+}
+
+#[cfg(test)]
+mod playready_live_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "network + Windows PlayReady playback; uses a temporary data dir"]
+    fn live_playready_coraline_playback() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let api =
+                ApiClient::new("QhVEWrrJKvW4uSU5u5EoI0FTXYUGzy5k".into(), false, None).unwrap();
+            let track = api.track(1955170327).await.unwrap();
+            let src = api.stream_source(&track).await.unwrap();
+            assert_eq!(src.protocol, "ctr-encrypted-hls");
+            assert!(src.license_token.is_some());
+            let dir =
+                std::env::temp_dir().join(format!("sc_playready_test_{}", std::process::id()));
+            let store = dir.join("playready");
+            std::fs::create_dir_all(&dir).unwrap();
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            let sink = EventSink {
+                epoch: 0,
+                tx,
+                ctx: egui::Context::default(),
+            };
+            let (dest, protected) = download_track(&api, &track, &dir, &sink, &store)
+                .await
+                .unwrap();
+            let protected = protected.expect("protected player");
+            let bytes = std::fs::read(&dest).unwrap();
+            assert!(bytes.len() > 100_000);
+            assert!(bytes.windows(4).any(|w| w == b"moof"));
+            let mut engine = crate::audio::AudioEngine::new(0.0);
+            engine
+                .play_protected(protected, &dest, Duration::from_secs(108))
+                .unwrap();
+            let mut advanced = false;
+            for _ in 0..80 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if engine.position() >= Duration::from_millis(500) {
+                    advanced = true;
+                    break;
+                }
+                if let Some(err) = engine.take_error() {
+                    panic!("PlayReady playback error: {err}");
+                }
+            }
+            assert!(advanced, "PlayReady playback did not advance");
+            assert!(
+                engine.duration() >= Duration::from_secs(100),
+                "unexpected protected duration {:?}",
+                engine.duration()
+            );
+
+            engine.pause();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let paused_at = engine.position();
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            assert!(engine.is_paused(), "pause state was not observed");
+            assert!(
+                engine.position() <= paused_at + Duration::from_millis(150),
+                "position advanced while paused"
+            );
+            engine.resume();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(
+                !engine.is_paused() && engine.position() > paused_at,
+                "resume did not continue playback"
+            );
+
+            engine.seek(Duration::from_secs(30)).unwrap();
+            let mut seeked = false;
+            for _ in 0..80 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if engine.position() >= Duration::from_secs(29) {
+                    seeked = true;
+                    break;
+                }
+                if let Some(err) = engine.take_error() {
+                    panic!("PlayReady seek error: {err}");
+                }
+            }
+            assert!(seeked, "PlayReady seek did not move playback");
+            engine.seek(Duration::from_secs(106)).unwrap();
+            let mut finished = false;
+            for _ in 0..100 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if engine.is_finished() {
+                    finished = true;
+                    break;
+                }
+                if let Some(err) = engine.take_error() {
+                    panic!("PlayReady end error: {err}");
+                }
+            }
+            assert!(finished, "PlayReady playback did not reach the end");
+            engine.stop();
+            assert!(!engine.is_active());
+            let _ = std::fs::remove_dir_all(&dir);
+        });
     }
 }
