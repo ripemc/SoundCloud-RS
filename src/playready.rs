@@ -1,15 +1,16 @@
 //! Native Windows PlayReady playback for SoundCloud's CENC HLS streams.
 //!
 //! The CDM, license session and Media Foundation media engine live on one
-//! dedicated MTA thread. Commands are short synchronous messages; playback
-//! position/state is exposed through shared atomics-like snapshots so the UI
+//! dedicated MTA thread. Playback commands are asynchronous and
+//! the worker publishes snapshots without holding the mutex across COM calls. The UI
 //! never blocks on the media pipeline.
 
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, SyncSender, sync_channel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::Duration;
+use tokio::sync::oneshot;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
@@ -19,54 +20,7 @@ use crate::playready_win::PlayReadyEngine;
 pub(crate) const PLAYREADY_ORIGIN: &str = "{6f5c6f7e-3b9b-4c0b-9b0d-1f6f1b7c4d21}";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Warms the PlayReady CDM/PMP trusted-input stack in the background so the
-/// first protected track does not pay the several-second cold start.
-pub fn start_prewarm(store_path: std::path::PathBuf, cache_dir: std::path::PathBuf) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static STARTED: AtomicBool = AtomicBool::new(false);
-    if STARTED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let _ = std::fs::create_dir_all(&store_path);
-    let _ = std::thread::Builder::new()
-        .name("sc-playready-warm".into())
-        .spawn(move || {
-            let Some(store) = store_path.to_str() else {
-                return;
-            };
-            // If a protected track is already cached, use its PSSH to warm the
-            // cold GenerateRequest/session path as well.
-            let mut cached_pssh = None;
-            if let Ok(entries) = std::fs::read_dir(&cache_dir) {
-                let mut paths: Vec<_> = entries
-                    .flatten()
-                    .map(|entry| entry.path())
-                    .filter(|path| {
-                        matches!(
-                            path.extension().and_then(|e| e.to_str()),
-                            Some("mp4" | "mp3")
-                        )
-                    })
-                    .collect();
-                paths.sort();
-                for path in paths {
-                    if let Some(pssh) = crate::fmp4::playready_pssh_file(&path) {
-                        cached_pssh = Some(pssh);
-                        break;
-                    }
-                }
-            }
-            match PlayReadyEngine::warm(store, PLAYREADY_ORIGIN, cached_pssh.as_deref()) {
-                Ok(engine) => {
-                    let _keep_alive = engine;
-                    loop {
-                        std::thread::park_timeout(Duration::from_secs(3600));
-                    }
-                }
-                Err(_) => {}
-            }
-        });
-}
+pub(crate) const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct LicenseRequest {
     pub headers: Vec<(String, String)>,
@@ -153,16 +107,12 @@ struct PlaybackState {
 enum Command {
     UpdateLicense {
         license: Vec<u8>,
-        reply: SyncSender<Result<()>>,
+        reply: oneshot::Sender<Result<()>>,
     },
-    Load {
-        file_url: String,
-        volume: f32,
-        reply: SyncSender<Result<()>>,
-    },
+    Start(f32),
     Preload {
         file_url: String,
-        reply: SyncSender<Result<()>>,
+        reply: oneshot::Sender<Result<()>>,
     },
     Pause,
     Resume,
@@ -175,7 +125,8 @@ enum Command {
 /// playback engine. Dropping it shuts down the worker and releases the CDM.
 pub struct ProtectedAudio {
     tx: Option<mpsc::Sender<Command>>,
-    join: Option<JoinHandle<()>>,
+    cancelled: Arc<AtomicBool>,
+    background: Arc<AtomicBool>,
     state: Arc<Mutex<PlaybackState>>,
     duration_hint: Duration,
 }
@@ -183,37 +134,44 @@ pub struct ProtectedAudio {
 impl ProtectedAudio {
     /// Creates the native CDM/session and returns the worker plus the
     /// PlayReady license challenge to POST to SoundCloud.
-    pub fn prepare(pssh: Vec<u8>, store_path: &Path, origin_id: &str) -> Result<(Self, Vec<u8>)> {
-        std::fs::create_dir_all(store_path).context("create PlayReady store")?;
+    pub async fn prepare(
+        pssh: Vec<u8>,
+        store_path: &Path,
+        origin_id: &str,
+        ctx: egui::Context,
+    ) -> Result<(Self, Vec<u8>)> {
+        tokio::fs::create_dir_all(store_path)
+            .await
+            .context("create PlayReady store")?;
         let store = store_path
             .to_str()
             .ok_or_else(|| anyhow!("PlayReady store path is not UTF-8"))?
             .to_owned();
         let origin = origin_id.to_owned();
         let (tx, rx) = mpsc::channel::<Command>();
-        let (ready_tx, ready_rx) = sync_channel::<Result<Vec<u8>>>(1);
+        let (ready_tx, ready_rx) = oneshot::channel::<Result<Vec<u8>>>();
         let state = Arc::new(Mutex::new(PlaybackState::default()));
         let shared = state.clone();
-        let join = std::thread::Builder::new()
-            .name("sc-playready".into())
-            .spawn(move || worker_main(pssh, store, origin, rx, ready_tx, shared))
-            .context("start PlayReady worker")?;
-        let challenge = match ready_rx.recv_timeout(COMMAND_TIMEOUT) {
-            Ok(Ok(challenge)) => challenge,
-            Ok(Err(e)) => {
-                let _ = join.join();
-                return Err(e);
-            }
-            Err(_) => {
-                let _ = tx.send(Command::Stop);
-                let _ = join.join();
-                bail!("PlayReady startup timed out");
-            }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let background = Arc::new(AtomicBool::new(false));
+        let control = WorkerControl {
+            cancelled: cancelled.clone(),
+            background: background.clone(),
+            ctx,
         };
+        std::thread::Builder::new()
+            .name("sc-playready".into())
+            .spawn(move || worker_main(pssh, store, origin, rx, ready_tx, shared, control))
+            .context("start PlayReady worker")?;
+        let challenge = tokio::time::timeout(COMMAND_TIMEOUT, ready_rx)
+            .await
+            .context("PlayReady startup timed out")?
+            .context("PlayReady worker exited")??;
         Ok((
             Self {
                 tx: Some(tx),
-                join: Some(join),
+                cancelled,
+                background,
                 state,
                 duration_hint: Duration::ZERO,
             },
@@ -221,38 +179,36 @@ impl ProtectedAudio {
         ))
     }
 
-    pub fn update_license(&self, license: Vec<u8>) -> Result<()> {
-        let (reply, wait) = sync_channel(1);
+    pub async fn update_license(&self, license: Vec<u8>) -> Result<()> {
+        let (reply, wait) = oneshot::channel();
         self.send(Command::UpdateLicense { license, reply })?;
-        wait.recv_timeout(COMMAND_TIMEOUT)
-            .map_err(|_| anyhow!("PlayReady license update timed out"))?
+        tokio::time::timeout(COMMAND_TIMEOUT, wait)
+            .await
+            .context("PlayReady license update timed out")?
+            .context("PlayReady worker exited")?
     }
 
-    pub fn load(&mut self, path: &Path, duration: Duration, volume: f32) -> Result<()> {
+    pub fn start(&mut self, duration: Duration, volume: f32) -> Result<()> {
         self.duration_hint = duration;
-        let url =
-            url::Url::from_file_path(path).map_err(|_| anyhow!("invalid protected media path"))?;
-        let file_url = url.to_string();
-        let (reply, wait) = sync_channel(1);
-        self.send(Command::Load {
-            file_url,
-            volume,
-            reply,
-        })?;
-        wait.recv_timeout(COMMAND_TIMEOUT)
-            .map_err(|_| anyhow!("PlayReady media open timed out"))?
+        self.send(Command::Start(volume))
+    }
+
+    pub fn set_background(&self, background: bool) {
+        self.background.store(background, Ordering::Relaxed);
     }
 
     /// Opens the protected file and prepares the MediaEngine paused, so when
     /// the track becomes current only Play/volume changes are needed.
-    pub fn preload(&mut self, path: &Path) -> Result<()> {
+    pub async fn preload(&mut self, path: &Path) -> Result<()> {
         let url =
             url::Url::from_file_path(path).map_err(|_| anyhow!("invalid protected media path"))?;
         let file_url = url.to_string();
-        let (reply, wait) = sync_channel(1);
+        let (reply, wait) = oneshot::channel();
         self.send(Command::Preload { file_url, reply })?;
-        wait.recv_timeout(COMMAND_TIMEOUT)
-            .map_err(|_| anyhow!("PlayReady media preload timed out"))?
+        tokio::time::timeout(START_TIMEOUT + Duration::from_secs(5), wait)
+            .await
+            .context("PlayReady media preload timed out")?
+            .context("PlayReady worker exited")?
     }
 
     pub fn pause(&self) {
@@ -299,11 +255,9 @@ impl ProtectedAudio {
     }
 
     pub fn stop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(Command::Stop);
-        }
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
         }
     }
 
@@ -322,13 +276,24 @@ impl Drop for ProtectedAudio {
     }
 }
 
+struct WorkerControl {
+    cancelled: Arc<AtomicBool>,
+    background: Arc<AtomicBool>,
+    ctx: egui::Context,
+}
+
 fn worker_main(
     pssh: Vec<u8>,
     store_path: String,
     origin_id: String,
     rx: Receiver<Command>,
-    ready: SyncSender<Result<Vec<u8>>>,
+    ready: oneshot::Sender<Result<Vec<u8>>>,
     state: Arc<Mutex<PlaybackState>>,
+    WorkerControl {
+        cancelled,
+        background,
+        ctx,
+    }: WorkerControl,
 ) {
     let (mut engine, challenge) = match PlayReadyEngine::create(&pssh, &store_path, &origin_id) {
         Ok(created) => created,
@@ -345,13 +310,17 @@ fn worker_main(
         return;
     }
 
-    let mut loaded = false;
-    'worker: loop {
-        let command = if loaded {
-            rx.recv_timeout(Duration::from_millis(15))
+    let mut started = false;
+    let mut paused = false;
+    while !cancelled.load(Ordering::Acquire) {
+        let command = if started {
+            rx.recv_timeout(poll_delay(paused, background.load(Ordering::Relaxed)))
         } else {
-            rx.recv_timeout(Duration::from_millis(200))
+            rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
         };
+        if cancelled.load(Ordering::Acquire) {
+            break;
+        }
         match command {
             Ok(Command::UpdateLicense { license, reply }) => {
                 let res = engine
@@ -360,38 +329,22 @@ fn worker_main(
                 let _ = reply.send(res);
             }
             Ok(Command::Preload { file_url, reply }) => {
-                let res = if loaded {
-                    Ok(())
-                } else {
-                    engine
-                        .open(&file_url, false, 0.0)
-                        .and_then(|_| engine.prestart_muted())
-                        .map_err(|e| anyhow!("не удалось подготовить защищённый трек: {e}"))
-                };
-                if res.is_ok() {
-                    loaded = true;
-                }
+                let res = engine
+                    .open(&file_url)
+                    .and_then(|_| engine.prestart_muted(&cancelled))
+                    .map_err(|e| anyhow!("не удалось подготовить защищённый трек: {e}"));
                 let _ = reply.send(res);
             }
-            Ok(Command::Load {
-                file_url,
-                volume,
-                reply,
-            }) => {
-                let res = if loaded {
-                    engine.set_volume(volume as f64);
-                    engine
-                        .start_playback()
-                        .map_err(|e| anyhow!("не удалось запустить защищённый трек: {e}"))
-                } else {
-                    engine
-                        .open(&file_url, true, volume as f64)
-                        .map_err(|e| anyhow!("не удалось открыть защищённый трек: {e}"))
-                };
-                if res.is_ok() {
-                    loaded = true;
+            Ok(Command::Start(volume)) => {
+                engine.set_volume(volume as f64);
+                if let Err(e) = engine.begin_play() {
+                    if let Ok(mut snapshot) = state.lock() {
+                        snapshot.error = Some(e.to_string());
+                    }
+                    ctx.request_repaint();
+                    break;
                 }
-                let _ = reply.send(res);
+                started = true;
             }
             Ok(Command::Pause) => engine.pause(),
             Ok(Command::Resume) => engine.play(),
@@ -399,30 +352,77 @@ fn worker_main(
                 let _ = engine.seek(seconds);
             }
             Ok(Command::SetVolume(volume)) => engine.set_volume(volume as f64),
-            Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break 'worker,
+            Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        engine.pump();
-        if loaded {
+        if started {
+            engine.pump();
+            // The UI can read the last snapshot even if a COM call stalls.
+            let position = engine.position().max(0.0);
+            let duration = engine.duration().max(0.0);
+            let was_paused = paused;
+            paused = engine.is_paused();
+            let finished = engine.is_finished();
+            let error = engine.take_error();
+            let failed = error.is_some();
+            let wake = was_paused != paused || finished || failed;
             if let Ok(mut s) = state.lock() {
-                s.position = engine.position().max(0.0);
-                s.duration = engine.duration().max(0.0);
-                s.paused = engine.is_paused();
-                s.finished = engine.is_finished();
+                s.position = position;
+                s.duration = duration;
+                s.paused = paused;
+                s.finished = finished;
                 if s.error.is_none() {
-                    if let Some(error) = engine.take_error() {
-                        s.error = Some(error);
-                    }
+                    s.error = error;
                 }
+            }
+            if wake {
+                ctx.request_repaint();
+            }
+            if finished || failed {
+                break;
             }
         }
     }
-    engine.shutdown();
+    // Drop releases the engine and its runtime on this MTA thread.
+}
+
+fn poll_delay(paused: bool, background: bool) -> Duration {
+    Duration::from_millis(if paused {
+        300
+    } else if background {
+        100
+    } else {
+        15
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_polling_is_slower_than_background_and_active_playback() {
+        assert!(poll_delay(true, false) > poll_delay(false, true));
+        assert!(poll_delay(false, true) > poll_delay(false, false));
+    }
+
+    #[test]
+    fn start_and_stop_do_not_require_worker_acknowledgement() {
+        let (tx, rx) = mpsc::channel();
+        let mut audio = ProtectedAudio {
+            tx: Some(tx),
+            state: Default::default(),
+            cancelled: Default::default(),
+            background: Default::default(),
+            duration_hint: Duration::ZERO,
+        };
+        audio.start(Duration::from_secs(90), 0.5).unwrap();
+        assert_eq!(audio.duration(), Duration::from_secs(90));
+        audio.stop();
+        assert!(matches!(rx.try_recv(), Ok(Command::Start(_))));
+        assert!(matches!(rx.try_recv(), Ok(Command::Stop)));
+        assert!(audio.cancelled.load(Ordering::Acquire));
+    }
 
     #[test]
     fn parses_key_message() {

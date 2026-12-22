@@ -843,7 +843,8 @@ impl ApiClient {
         if !first.as_ref().is_err_and(|e| e.is::<NoNativeStream>()) {
             return first;
         }
-        let fresh = self.track_public(track.id).await?;
+        let metadata_client = self.client_id();
+        let mut fresh = self.track_public(track.id).await?;
         anyhow::ensure!(
             fresh.id == track.id && fresh.is_playable(),
             "Трек недоступен"
@@ -857,53 +858,53 @@ impl ApiClient {
         let target = crate::client_id::discover(&self.http)
             .await
             .unwrap_or_else(|_| crate::client_id::FALLBACK_CLIENT_ID.to_string());
-        if target != self.client_id() {
+        if self.client_id() == metadata_client {
             self.set_client_id(target);
+        }
+        if self.client_id() != metadata_client {
+            fresh = self.track_public(track.id).await?;
+            anyhow::ensure!(
+                fresh.id == track.id && fresh.is_playable(),
+                "Трек недоступен"
+            );
             last = self.resolve_candidates(&fresh).await;
             if !last.as_ref().is_err_and(|e| e.is::<NoNativeStream>()) {
                 return last;
             }
         }
-        for _ in 0..2 {
-            tokio::time::sleep(Duration::from_millis(350)).await;
-            last = self.resolve_candidates(&fresh).await;
-            if !last.as_ref().is_err_and(|e| e.is::<NoNativeStream>()) {
-                return last;
-            }
-        }
-        if last.as_ref().is_err_and(|e| e.is::<NoNativeStream>()) {
-            self.log_stream_failure(&fresh);
-        }
+        self.log_stream_failure(&fresh);
         last
     }
 
     fn log_stream_failure(&self, track: &Track) {
-        use std::io::Write;
-        let protocols: Vec<String> = track
-            .media
-            .as_ref()
-            .map(|m| {
-                m.transcodings
-                    .iter()
-                    .map(|t| format!("{}:{}:{}", t.preset, t.format.protocol, t.format.mime_type))
-                    .collect()
-            })
-            .unwrap_or_default();
+        if std::env::var("SC_STREAM_DIAGNOSTICS").as_deref() != Ok("1") {
+            return;
+        }
+        let count = track.media.as_ref().map_or(0, |m| m.transcodings.len());
         let line = format!(
-            "{} track={} title={:?} client_id={} auth={} transcodings=[{}]\n",
-            crate::auth::now_unix(),
-            track.id,
-            track.title,
-            self.client_id(),
-            self.token().is_some(),
-            protocols.join(", ")
+            "{} no_native_stream candidates={count}\n",
+            crate::auth::now_unix()
         );
         let path = crate::paths::AppPaths::discover()
             .data
             .join("stream-error.log");
+        Self::append_diagnostic(&path, &line);
+    }
+
+    fn append_diagnostic(path: &std::path::Path, line: &str) {
+        use std::io::Write;
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let Ok(_guard) = LOCK.lock() else {
+            return;
+        };
+        let reset = path
+            .metadata()
+            .is_ok_and(|m| m.len().saturating_add(line.len() as u64) > 512 * 1024);
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
-            .append(true)
+            .write(true)
+            .append(!reset)
+            .truncate(reset)
             .open(path)
         {
             let _ = file.write_all(line.as_bytes());
@@ -1379,4 +1380,15 @@ fn transient_read_policy() {
         .into();
         assert_eq!(retry_read(&error), n >= 500);
     }
+}
+
+#[test]
+fn stream_diagnostic_restarts_at_size_limit() {
+    let path = std::env::temp_dir().join(format!("sc-diag-{}.log", std::process::id()));
+    std::fs::write(&path, vec![0; 512 * 1024 - 2]).unwrap();
+    ApiClient::append_diagnostic(&path, "a\n");
+    assert_eq!(path.metadata().unwrap().len(), 512 * 1024);
+    ApiClient::append_diagnostic(&path, "b\n");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "b\n");
+    std::fs::remove_file(path).unwrap();
 }

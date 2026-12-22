@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
@@ -177,6 +177,7 @@ pub enum AppEvent {
     TailFailed(u64),
     QueueTail(u64, Vec<Track>),
     TrackReady {
+        seq: u64,
         id: u64,
         path: PathBuf,
         duration_ms: u64,
@@ -186,6 +187,7 @@ pub enum AppEvent {
         id: u64,
     },
     TrackError {
+        seq: u64,
         id: u64,
         message: String,
     },
@@ -241,7 +243,8 @@ pub struct Backend {
     paths: AppPaths,
     download_sem: Arc<Semaphore>,
     image_sem: Arc<Semaphore>,
-    in_flight: Arc<Mutex<HashSet<u64>>>,
+    download_task: Option<(String, tokio::task::AbortHandle)>,
+    download_seq: u64,
 }
 
 impl Backend {
@@ -315,7 +318,8 @@ impl Backend {
             paths,
             download_sem: Arc::new(Semaphore::new(1)),
             image_sem: Arc::new(Semaphore::new(3)),
-            in_flight: Arc::new(Mutex::new(HashSet::new())),
+            download_task: None,
+            download_seq: 0,
         })
     }
 
@@ -895,20 +899,34 @@ impl Backend {
         });
     }
 
-    pub fn download(&self, track: Track) {
-        let id = track.id;
-        {
-            let mut guard = self.in_flight.lock().unwrap();
-            if !guard.insert(id) {
-                return;
-            }
+    pub fn download_seq(&self) -> u64 {
+        self.download_seq
+    }
+
+    pub fn cancel_download(&mut self) {
+        self.download_seq = self.download_seq.wrapping_add(1);
+        if let Some((_, task)) = self.download_task.take() {
+            task.abort();
         }
+    }
+
+    pub fn download(&mut self, track: Track) {
+        let id = track.id;
+        let key = track.cache_key();
+        if self
+            .download_task
+            .as_ref()
+            .is_some_and(|(active, task)| active == &key && !task.is_finished())
+        {
+            return;
+        }
+        self.cancel_download();
+        let seq = self.download_seq;
         let api = self.api.clone();
         let tx = self.sink.clone();
         let paths = self.paths.clone();
         let sem = self.download_sem.clone();
-        let in_flight = self.in_flight.clone();
-        self.rt.spawn(async move {
+        let task = self.rt.spawn(async move {
             let base = paths.audio.join(track.cache_key());
             let mp4_dest = base.with_extension("mp4");
             let protected_hint = track
@@ -917,7 +935,7 @@ impl Backend {
                 .is_some_and(|t| t.format.protocol == "ctr-encrypted-hls");
             let mp4_cached = mp4_dest.is_file() && file_len(&mp4_dest) > 1024;
             let mp3_cached = base.is_file() && file_len(&base) > 1024;
-            let mp3_encrypted = mp3_cached && is_iso_bmff_file(&base);
+            let mp3_encrypted = mp3_cached && fmp4::playready_pssh_file(&base).is_some();
             let store_path = paths.data.join("playready");
             let result = if mp3_cached && !mp3_encrypted && !protected_hint && !mp4_cached {
                 // A cached clear play/repeat must not wait on a stalled prefetch.
@@ -936,11 +954,10 @@ impl Backend {
                     first
                 }
             };
-            // A ready/error handler may request the same id again immediately.
-            in_flight.lock().unwrap().remove(&id);
             match result {
                 Ok((path, protected)) => {
                     tx.send(AppEvent::TrackReady {
+                        seq,
                         duration_ms: track.duration_ms(),
                         id,
                         path,
@@ -949,12 +966,14 @@ impl Backend {
                 }
                 Err(e) => {
                     tx.send(AppEvent::TrackError {
+                        seq,
                         id,
                         message: human_error(&e),
                     });
                 }
             }
         });
+        self.download_task = Some((key, task.abort_handle()));
     }
 
     pub fn browser_login(&mut self, browser: crate::shell::Browser) {
@@ -1054,12 +1073,12 @@ impl Backend {
         });
     }
 
-    pub fn refresh(&self, session: Session, client_id: String) {
+    pub fn refresh(&self, session: Session) {
         let api = self.api.clone();
         let tx = self.sink.clone();
 
         self.rt.spawn(async move {
-            match auth::refresh_session(api.http(), &client_id, &session).await {
+            match auth::refresh_session(api.http(), &session).await {
                 Ok(mut new_session) => {
                     if new_session.user.is_none() {
                         new_session.user = session.user.clone();
@@ -1143,6 +1162,24 @@ fn decode_image(bytes: Vec<u8>) -> Result<egui::ColorImage> {
     ))
 }
 
+// The exclusive download permit outlives this guard, including task cancellation.
+struct PartialDownload<'a>(Option<&'a Path>);
+impl Drop for PartialDownload<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[test]
+fn cancelled_download_removes_partial_file() {
+    let path = std::env::temp_dir().join(format!("sc-part-{}.part", std::process::id()));
+    std::fs::write(&path, b"partial").unwrap();
+    drop(PartialDownload(Some(&path)));
+    assert!(!path.exists());
+}
+
 async fn download_track(
     api: &ApiClient,
     track: &Track,
@@ -1155,18 +1192,11 @@ async fn download_track(
     let mut dest = cache_dir.join(track.cache_key());
     if protected {
         dest.set_extension("mp4");
-        if let Some(cached_path) = adopt_cached_protected(cache_dir, track.id, &dest) {
-            dest = cached_path;
-        }
-    }
-    let cached = dest.is_file()
-        && file_len(&dest) > 1024
-        && (!protected || fmp4::playready_pssh_file(&dest).is_some());
-    if protected {
-        let player =
-            download_playready_hls(api, track, &src, &dest, tx, store_path, cached).await?;
+        let pssh = cached_protected(&dest);
+        let player = download_playready_hls(api, track, &src, &dest, tx, store_path, pssh).await?;
         return Ok((dest, Some(player)));
     }
+    let cached = file_len(&dest) > 1024 && fmp4::playready_pssh_file(&dest).is_none();
     if src.kind == StreamKind::Hls && src.protocol.ends_with("encrypted-hls") {
         return Err(anyhow!(
             "защищённый поток SoundCloud (FairPlay) не поддерживается на Windows"
@@ -1177,25 +1207,20 @@ async fn download_track(
     }
     let part = dest.with_extension("part");
     let _ = tokio::fs::remove_file(&part).await;
+    let mut cleanup = PartialDownload(Some(&part));
     let result = match src.kind {
         StreamKind::Progressive => download_http(api, &src.url, &part, track.id, tx).await,
         StreamKind::Hls => download_hls(api, &src.url, &part, track.id, tx).await,
     };
-    match result {
-        Ok(()) => {
-            if dest.exists() {
-                let _ = tokio::fs::remove_file(&dest).await;
-            }
-            tokio::fs::rename(&part, &dest)
-                .await
-                .context("finish download")?;
-            Ok((dest, None))
-        }
-        Err(e) => {
-            let _ = tokio::fs::remove_file(&part).await;
-            Err(e)
-        }
+    result?;
+    if dest.exists() {
+        let _ = tokio::fs::remove_file(&dest).await;
     }
+    tokio::fs::rename(&part, &dest)
+        .await
+        .context("finish download")?;
+    cleanup.0 = None;
+    Ok((dest, None))
 }
 
 async fn download_http(
@@ -1325,18 +1350,14 @@ async fn download_playready_hls(
     dest: &Path,
     tx: &EventSink,
     store_path: &Path,
-    cached: bool,
+    cached_pssh: Option<Vec<u8>>,
 ) -> Result<ProtectedAudio> {
     let token = src
         .license_token
         .as_deref()
         .ok_or_else(|| anyhow!("DRM-поток без licenseAuthToken"))?;
-    let (init_bytes, segments, pssh) = if cached {
-        let path = dest.to_path_buf();
-        let pssh = tokio::task::spawn_blocking(move || fmp4::playready_pssh_file(&path))
-            .await
-            .context("read cached PlayReady PSSH")?
-            .ok_or_else(|| anyhow!("в кэше нет PlayReady PSSH"))?;
+    let cached = cached_pssh.is_some();
+    let (init_bytes, segments, pssh) = if let Some(pssh) = cached_pssh {
         (Vec::new(), Vec::new(), pssh)
     } else {
         let mut playlist_url = url::Url::parse(&src.url)?;
@@ -1358,37 +1379,27 @@ async fn download_playready_hls(
         (init_bytes, playlist.segments, pssh)
     };
 
-    let store = store_path.to_path_buf();
     let download_fut = async {
         if cached {
             return Ok(());
         }
         download_protected_fmp4(api, track.id, &init_bytes, segments, dest, tx).await
     };
-    let prepare_fut = async {
-        tokio::task::spawn_blocking(move || {
-            crate::playready::ProtectedAudio::prepare(
-                pssh,
-                &store,
-                crate::playready::PLAYREADY_ORIGIN,
-            )
-        })
-        .await
-        .context("PlayReady prepare task")
-    };
-    let (download_result, prepare_result) = tokio::join!(download_fut, prepare_fut);
-    download_result?;
-    let (mut protected, challenge) = prepare_result??;
+    let prepare_fut = ProtectedAudio::prepare(
+        pssh,
+        store_path,
+        crate::playready::PLAYREADY_ORIGIN,
+        tx.ctx.clone(),
+    );
+    let ((), (mut protected, challenge)) = tokio::try_join!(download_fut, prepare_fut)?;
     let request = crate::playready::parse_license_request(&challenge)?;
     let mut license_url = url::Url::parse(PLAYREADY_LICENSE_URL)?;
     license_url
         .query_pairs_mut()
         .append_pair("license_token", token);
     let license = post_license(api, &license_url, &request.headers, &request.challenge).await?;
-    protected.update_license(license)?;
-    // Prepare the paused MediaEngine ahead of time, so starting the track
-    // later only needs the volume/Play handshake.
-    protected.preload(dest)?;
+    protected.update_license(license).await?;
+    protected.preload(dest).await?;
     Ok(protected)
 }
 
@@ -1402,6 +1413,7 @@ async fn download_protected_fmp4(
 ) -> Result<()> {
     let part = dest.with_extension("part");
     let _ = tokio::fs::remove_file(&part).await;
+    let mut cleanup = PartialDownload(Some(&part));
     let result = async {
         let mut file = tokio::fs::File::create(&part).await?;
         file.write_all(init_bytes).await?;
@@ -1442,10 +1454,8 @@ async fn download_protected_fmp4(
         Ok::<(), anyhow::Error>(())
     }
     .await;
-    if let Err(e) = result {
-        let _ = tokio::fs::remove_file(&part).await;
-        return Err(e);
-    }
+    result?;
+    cleanup.0 = None;
     Ok(())
 }
 
@@ -1576,63 +1586,18 @@ fn file_len(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
-fn is_iso_bmff_file(path: &Path) -> bool {
-    use std::io::Read;
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut head = [0u8; 8];
-    if file.read_exact(&mut head).is_err() {
-        return false;
+// Only migrate the historical extension for this exact server revision.
+fn cached_protected(dest: &Path) -> Option<Vec<u8>> {
+    if file_len(dest) > 1024 {
+        return fmp4::playready_pssh_file(dest);
     }
-    matches!(&head[4..8], b"ftyp" | b"styp")
-}
-
-/// Finds an existing encrypted fMP4 in the audio cache even if it has an
-/// older `.mp3` extension or a different `last_modified` suffix, and adopts it
-/// under the canonical `.mp4` cache name.
-fn adopt_cached_protected(cache_dir: &Path, id: u64, dest: &Path) -> Option<PathBuf> {
-    if dest.is_file() && file_len(dest) > 1024 && is_iso_bmff_file(dest) {
-        return Some(dest.to_path_buf());
+    let legacy = dest.with_extension("mp3");
+    if file_len(&legacy) <= 1024 {
+        return None;
     }
-    let prefix = format!("{id}-");
-    let entries = std::fs::read_dir(cache_dir).ok()?;
-    let mut candidates: Vec<PathBuf> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let name = path.file_name()?.to_str()?;
-            if !name.starts_with(&prefix) {
-                return None;
-            }
-            if !matches!(
-                path.extension().and_then(|e| e.to_str()),
-                Some("mp4" | "mp3")
-            ) {
-                return None;
-            }
-            if file_len(&path) <= 1024 || !is_iso_bmff_file(&path) {
-                return None;
-            }
-            Some(path)
-        })
-        .collect();
-    let found = candidates.drain(..).max_by_key(|path| {
-        std::fs::metadata(path)
-            .and_then(|meta| meta.modified())
-            .unwrap_or(std::time::UNIX_EPOCH)
-    })?;
-    if found == dest {
-        return Some(found);
-    }
-    if dest.exists() {
-        let _ = std::fs::remove_file(dest);
-    }
-    if std::fs::rename(&found, dest).is_ok() && is_iso_bmff_file(dest) {
-        Some(dest.to_path_buf())
-    } else {
-        Some(found)
-    }
+    let pssh = fmp4::playready_pssh_file(&legacy)?;
+    std::fs::rename(legacy, dest).ok()?;
+    Some(pssh)
 }
 
 fn refresh_failure(e: &anyhow::Error) -> AppEvent {
@@ -1641,6 +1606,28 @@ fn refresh_failure(e: &anyhow::Error) -> AppEvent {
     } else {
         AppEvent::RefreshUnavailable(human_error(e))
     }
+}
+
+#[test]
+fn migrates_only_matching_protected_revision() {
+    let root = std::env::temp_dir().join(format!("sc-rev-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let dest = root.join("10-new.mp4");
+    let old = root.join("10-old.mp3");
+    let legacy = dest.with_extension("mp3");
+    let mut fixture = b"\0\0\0\x08ftyp\0\0\0\x24moov\0\0\0\x1cpssh\0\0\0\0".to_vec();
+    fixture.extend([
+        0x9a, 4, 0xf0, 0x79, 0x98, 0x40, 0x42, 0x86, 0xab, 0x92, 0xe6, 0x5b, 0xe0, 0x88, 0x5f, 0x95,
+    ]);
+    fixture.resize(2048, 0);
+    std::fs::write(&old, &fixture).unwrap();
+    assert!(cached_protected(&dest).is_none());
+    std::fs::write(&legacy, b"not media").unwrap();
+    assert!(cached_protected(&dest).is_none());
+    std::fs::write(&legacy, &fixture).unwrap();
+    assert_eq!(cached_protected(&dest).unwrap().len(), 28);
+    assert!(old.is_file() && dest.is_file() && !legacy.exists());
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1960,7 +1947,7 @@ mod playready_live_tests {
             assert!(bytes.windows(4).any(|w| w == b"moof"));
             let mut engine = crate::audio::AudioEngine::new(0.0);
             engine
-                .play_protected(protected, &dest, Duration::from_secs(108))
+                .play_protected(protected, Duration::from_secs(108))
                 .unwrap();
             let mut advanced = false;
             for _ in 0..80 {

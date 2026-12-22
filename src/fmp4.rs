@@ -61,9 +61,32 @@ pub fn playready_pssh_file(path: &std::path::Path) -> Option<Vec<u8>> {
         return None;
     }
     let mut prefix = head.to_vec();
-    file.take(4 * 1024 * 1024 - 8)
-        .read_to_end(&mut prefix)
-        .ok()?;
+    // Stop at the complete movie header, not several MiB into audio samples.
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let mut offset = 0;
+    for _ in 0..128 {
+        if offset != 0 {
+            if offset + 8 > LIMIT {
+                return None;
+            }
+            file.read_exact(&mut head).ok()?;
+            prefix.extend_from_slice(&head);
+        }
+        if be32(&head, 0)? == 1 {
+            let mut large = [0; 8];
+            file.read_exact(&mut large).ok()?;
+            prefix.extend_from_slice(&large);
+        }
+        let (size, _) = box_size(&prefix, offset, LIMIT)?;
+        let end = offset + size;
+        let start = prefix.len();
+        prefix.resize(end, 0);
+        file.read_exact(&mut prefix[start..]).ok()?;
+        if &head[4..8] == b"moov" {
+            break;
+        }
+        offset = end;
+    }
     playready_pssh(&prefix)
 }
 

@@ -41,6 +41,12 @@ impl Session {
         }
     }
 
+    fn refresh_client_id(&self) -> &str {
+        self.browser_client
+            .as_deref()
+            .unwrap_or(crate::client_id::OAUTH_CLIENT_ID)
+    }
+
     pub fn needs_refresh(&self) -> bool {
         self.refresh_token.is_some() && now_unix() + 90 >= self.expires_at
     }
@@ -257,11 +263,11 @@ pub async fn exchange(
     })
 }
 
-pub async fn refresh_session(http: &Client, client_id: &str, old: &Session) -> Result<Session> {
+pub async fn refresh_session(http: &Client, old: &Session) -> Result<Session> {
     if old.paired {
         return Err(anyhow!("Нужен повторный вход через OAuth."));
     }
-    let client_id = old.browser_client.as_deref().unwrap_or(client_id);
+    let client_id = old.refresh_client_id();
     let refresh = old
         .refresh_token
         .as_ref()
@@ -380,4 +386,19 @@ mod tests {
             parse_token_input("Cookie: foo=bar; oauth_token=abcdefghijklmnop; x=y").unwrap();
         assert_eq!(a, "abcdefghijklmnop");
     }
+}
+
+#[test]
+fn refresh_uses_oauth_registration_independently_of_metadata() {
+    let mut session: Session = serde_json::from_str(r#"{"access_token":"test"}"#).unwrap();
+    assert_eq!(
+        session.refresh_client_id(),
+        crate::client_id::OAUTH_CLIENT_ID
+    );
+    assert_ne!(
+        session.refresh_client_id(),
+        crate::client_id::FALLBACK_CLIENT_ID
+    );
+    session.browser_client = Some("registered".into());
+    assert_eq!(session.refresh_client_id(), "registered");
 }

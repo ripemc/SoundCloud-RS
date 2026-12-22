@@ -64,7 +64,7 @@ impl App {
             if let Some(s) = self.session.clone().filter(|s| s.refresh_token.is_some()) {
                 self.refreshing = true;
                 self.last_refresh_attempt = Some(Instant::now());
-                self.backend.refresh(s, self.client_id());
+                self.backend.refresh(s);
                 return;
             }
         }

@@ -26,11 +26,11 @@ use windows::Win32::System::Com::StructuredStorage::{
     CAPROPVARIANT, CreateStreamOnHGlobal, PROPVARIANT, PROPVARIANT_0_0, PropVariantClear,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemAlloc,
-    CoTaskMemFree, IStream, STATFLAG, STATFLAG_NONAME, STATFLAG_NOOPEN, STATSTG, STREAM_SEEK_SET,
+    CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemAlloc, CoTaskMemFree, IStream, STATFLAG,
+    STATFLAG_NONAME, STATFLAG_NOOPEN, STATSTG, STREAM_SEEK_SET,
 };
 use windows::Win32::System::Variant::{VT_LPWSTR, VT_UI4, VT_UNKNOWN, VT_VARIANT, VT_VECTOR};
-use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PSCreateMemoryPropertyStore};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
@@ -786,18 +786,30 @@ pub struct PlayReadyEngine {
     notify_state: Arc<NotifyState>,
     engine: Option<IMFMediaEngine>,
     _protected_engine: Option<IMFMediaEngineProtectedContent>,
-    volume: f64,
     key_usable: bool,
+    // Last field: release COM interfaces before shutting down their runtime.
+    _runtime: MediaRuntime,
 }
 
-pub struct WarmEngine {
-    _cdm: IMFContentDecryptionModule,
-    _pmp_host: IMFPMPHostApp,
-    _pmp_server: IMediaProtectionPMPServer,
-    _trusted: IMFTrustedInput,
-    _ita: IUnknown,
-    _session: Option<IMFContentDecryptionModuleSession>,
-    _callbacks: Option<IMFContentDecryptionModuleSessionCallbacks>,
+struct MediaRuntime;
+impl MediaRuntime {
+    fn start() -> Result<Self> {
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
+            .map_err(|e| werr("WinRT startup failed", e))?;
+        if let Err(e) = unsafe { MFStartup(MF_VERSION, 0) } {
+            unsafe { RoUninitialize() };
+            return Err(werr("Media Foundation startup failed", e));
+        }
+        Ok(Self)
+    }
+}
+impl Drop for MediaRuntime {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = MFShutdown();
+            RoUninitialize();
+        }
+    }
 }
 
 impl PlayReadyEngine {
@@ -809,13 +821,6 @@ impl PlayReadyEngine {
         IMFPMPHostApp,
         IMediaProtectionPMPServer,
     )> {
-        unsafe {
-            let _ = RoInitialize(RO_INIT_MULTITHREADED);
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
-        unsafe { MFStartup(MF_VERSION, 0) }
-            .map_err(|e| werr("Media Foundation startup failed", e))?;
-
         let class_factory: IMFMediaEngineClassFactory4 = unsafe {
             CoCreateInstance(
                 &windows::Win32::Media::MediaFoundation::CLSID_MFMediaEngineClassFactory,
@@ -886,52 +891,11 @@ impl PlayReadyEngine {
         Ok((cdm, pmp_host, pmp_server))
     }
 
-    pub fn warm(store_path: &str, origin_id: &str, pssh: Option<&[u8]>) -> Result<WarmEngine> {
-        let (cdm, pmp_host, pmp_server) = Self::new_native_cdm(store_path, origin_id)?;
-        let trusted = unsafe { cdm.CreateTrustedInput(&[]) }
-            .map_err(|e| werr("PlayReady trusted input failed", e))?;
-        let riid = IMFInputTrustAuthority::IID;
-        let ita = unsafe { trusted.GetInputTrustAuthority(0, &riid) }
-            .map_err(|e| werr("PlayReady trusted input warm failed", e))?;
-        let mut warm_session = None;
-        let mut warm_callbacks = None;
-        if let Some(pssh) = pssh.filter(|p| p.len() >= 24) {
-            let state = Arc::new(SessionState::default());
-            let callbacks: IMFContentDecryptionModuleSessionCallbacks = SessionCallbacks {
-                state: state.clone(),
-            }
-            .into();
-            if let Ok(session) =
-                unsafe { cdm.CreateSession(MF_MEDIAKEYSESSION_TYPE_TEMPORARY, &callbacks) }
-            {
-                let cenc = wide("cenc");
-                if unsafe { session.GenerateRequest(PCWSTR(cenc.as_ptr()), pssh) }.is_ok() {
-                    for _ in 0..400 {
-                        if state.got_challenge.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        pump_messages(10);
-                    }
-                    warm_session = Some(session);
-                    warm_callbacks = Some(callbacks);
-                }
-            }
-        }
-        Ok(WarmEngine {
-            _cdm: cdm,
-            _pmp_host: pmp_host,
-            _pmp_server: pmp_server,
-            _trusted: trusted,
-            _ita: ita,
-            _session: warm_session,
-            _callbacks: warm_callbacks,
-        })
-    }
-
     pub fn create(pssh: &[u8], store_path: &str, origin_id: &str) -> Result<(Self, Vec<u8>)> {
         if pssh.len() < 24 {
             bail!("PlayReady PSSH is missing");
         }
+        let runtime = MediaRuntime::start()?;
         let (cdm, pmp_host, pmp_server) = Self::new_native_cdm(store_path, origin_id)?;
 
         let state = Arc::new(SessionState::default());
@@ -975,8 +939,8 @@ impl PlayReadyEngine {
                 notify_state: Arc::new(NotifyState::default()),
                 engine: None,
                 _protected_engine: None,
-                volume: 0.5,
                 key_usable: false,
+                _runtime: runtime,
             },
             challenge,
         ))
@@ -1009,7 +973,7 @@ impl PlayReadyEngine {
         bail!("PlayReady key is not usable")
     }
 
-    pub fn open(&mut self, file_url: &str, autoplay: bool, volume: f64) -> Result<()> {
+    pub fn open(&mut self, file_url: &str) -> Result<()> {
         if !self.key_usable {
             bail!("PlayReady license is not ready");
         }
@@ -1094,8 +1058,7 @@ impl PlayReadyEngine {
             .map_err(|e| werr("Protected media engine unavailable", e))?;
         unsafe { protected_engine.SetContentProtectionManager(&protection) }
             .map_err(|e| werr("Protected protection manager was rejected", e))?;
-        let volume = volume.clamp(0.0, 1.0);
-        unsafe { engine.SetVolume(volume) }
+        unsafe { engine.SetVolume(0.0) }
             .map_err(|e| werr("Protected playback volume failed", e))?;
         let source_url = BSTR::from("scaudio://track");
         unsafe { engine.SetSource(&source_url) }
@@ -1107,33 +1070,33 @@ impl PlayReadyEngine {
         self._protection = Some(protection);
         self.notify = Some(notify);
         self.notify_state = notify_state;
+        let paused = unsafe { engine.Pause() };
         self.engine = Some(engine);
         self._protected_engine = Some(protected_engine);
-        self.volume = volume;
-        if autoplay {
-            self.start_playback()?;
-        } else {
-            let engine = self
-                .engine
-                .as_ref()
-                .ok_or_else(|| anyhow!("Protected media engine unavailable"))?;
-            unsafe { engine.Pause() }.map_err(|e| werr("Protected playback failed", e))?;
-        }
+        paused.map_err(|e| werr("Protected playback failed", e))?;
         Ok(())
     }
 
-    /// Starts playback and waits until Media Foundation actually reports a
-    /// playing state or advances the clock. The first protected start can be
-    /// slower while the PMP/audio pipeline spins up; retrying Play avoids the
-    /// "loading finished but nothing plays" first-attempt stall.
-    pub fn start_playback(&self) -> Result<()> {
+    /// Start an already prepared track without waiting for the playback clock.
+    pub fn begin_play(&self) -> Result<()> {
         let engine = self
             .engine
             .as_ref()
             .ok_or_else(|| anyhow!("Protected media engine unavailable"))?;
-        unsafe { engine.Play() }.map_err(|e| werr("Protected playback failed", e))?;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        unsafe { engine.Play() }.map_err(|e| werr("Protected playback failed", e))
+    }
+
+    fn start_playback(&self, cancelled: &AtomicBool) -> Result<()> {
+        self.begin_play()?;
+        let engine = self
+            .engine
+            .as_ref()
+            .ok_or_else(|| anyhow!("Protected media engine unavailable"))?;
+        let deadline = Instant::now() + super::playready::START_TIMEOUT;
         loop {
+            if cancelled.load(Ordering::Acquire) {
+                bail!("Playback cancelled");
+            }
             pump_pending_messages();
             if self.notify_state.failed.load(Ordering::SeqCst) {
                 return Err(anyhow!(
@@ -1156,9 +1119,9 @@ impl PlayReadyEngine {
     /// Starts the protected pipeline silently and pauses it, so the first
     /// real start only needs Play/volume and does not wait on PMP/decrypter
     /// initialization.
-    pub fn prestart_muted(&mut self) -> Result<()> {
+    pub fn prestart_muted(&mut self, cancelled: &AtomicBool) -> Result<()> {
         self.set_volume(0.0);
-        self.start_playback()?;
+        self.start_playback(cancelled)?;
         self.pause();
         Ok(())
     }
@@ -1186,9 +1149,8 @@ impl PlayReadyEngine {
         }
     }
 
-    pub fn set_volume(&mut self, volume: f64) {
+    pub fn set_volume(&self, volume: f64) {
         let volume = volume.clamp(0.0, 1.0);
-        self.volume = volume;
         if let Some(engine) = &self.engine {
             let _ = unsafe { engine.SetVolume(volume) };
         }
@@ -1243,9 +1205,18 @@ impl PlayReadyEngine {
         self.error_text()
     }
 
-    pub fn shutdown(&mut self) {
+    fn shutdown(&mut self) {
         if let Some(engine) = self.engine.take() {
             let _ = unsafe { engine.Shutdown() };
+        }
+        self._protected_engine.take();
+        self._extension.take();
+        self._protection.take();
+        self._source.take();
+        self.trusted_input.take();
+        let _ = unsafe { self.session.Close() };
+        if let Ok(shutdown) = self.cdm.cast::<IMFShutdown>() {
+            let _ = unsafe { shutdown.Shutdown() };
         }
     }
 }

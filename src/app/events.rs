@@ -419,11 +419,15 @@ impl App {
                     }
                 }
                 AppEvent::TrackReady {
+                    seq,
                     id,
                     path,
                     duration_ms,
                     protected,
                 } => {
+                    if seq != self.backend.download_seq() {
+                        continue;
+                    }
                     if self.player.accepts_download(id) {
                         self.finish_download(&path, duration_ms, protected);
                     } else if self.prefetch_target == Some(id) {
@@ -438,7 +442,10 @@ impl App {
                         ));
                     }
                 }
-                AppEvent::TrackError { id, message } => {
+                AppEvent::TrackError { seq, id, message } => {
+                    if seq != self.backend.download_seq() {
+                        continue;
+                    }
                     if self.player.accepts_download(id) {
                         self.player.loading = false;
                         self.player.downloading_id = None;

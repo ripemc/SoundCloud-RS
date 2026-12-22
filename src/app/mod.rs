@@ -99,6 +99,7 @@ pub struct App {
     player: PlayerState,
     prepared: Option<(u64, PreparedTrack)>,
     prefetch_target: Option<u64>,
+    prefetch_pending: bool,
 
     login: LoginUi,
     updates: updates::Updates,
@@ -264,6 +265,8 @@ impl App {
         } else {
             self.minimized_at = None;
         }
+        self.audio
+            .set_background(hidden || !ctx.input(|i| i.focused));
         let remaining = self.audio.duration().saturating_sub(position);
         if let Some(d) = frame_delay(
             self.busy_loading(),

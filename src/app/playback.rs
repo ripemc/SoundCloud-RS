@@ -49,6 +49,7 @@ impl App {
         self.backend.cancel_tail();
         self.queue_seq.advance();
         self.prepared = None;
+        self.prefetch_pending = false;
         self.prefetch_target = None;
     }
 
@@ -115,10 +116,17 @@ impl App {
     }
 
     pub(super) fn start_download(&mut self, track: Track) {
+        self.prefetch_pending = false;
         self.prefetch_target = None;
         self.player.track = Some(Rc::new(track.clone()));
         if let Some((id, prepared)) = self.prepared.take() {
-            if id == track.id && prepared.path.is_file() {
+            if id == track.id
+                && prepared
+                    .path
+                    .with_extension("mp3")
+                    .ends_with(track.cache_key())
+                && prepared.path.is_file()
+            {
                 self.player.loading = true;
                 self.player.downloading_id = None;
                 self.player.received = 0;
@@ -144,7 +152,7 @@ impl App {
     ) {
         let duration = Duration::from_millis(duration_ms.max(1));
         let result = match protected {
-            Some(player) => self.audio.play_protected(player, path, duration),
+            Some(player) => self.audio.play_protected(player, duration),
             None => self.audio.play_file(path, duration),
         };
         match result {
@@ -152,7 +160,7 @@ impl App {
                 self.player.loading = false;
                 self.player.downloading_id = None;
                 self.player.position = 0.0;
-                self.prefetch_next();
+                self.prefetch_pending = true;
                 self.backend.trim_cache(self.settings.cache_limit_mb);
             }
             Err(e) => {
@@ -163,7 +171,16 @@ impl App {
         }
     }
 
+    pub(super) fn reset_prefetch(&mut self) {
+        if self.prefetch_target.take().is_some() && !self.player.loading {
+            self.backend.cancel_download();
+        }
+        self.prepared = None;
+        self.prefetch_pending = self.audio.is_active();
+    }
+
     pub(super) fn prefetch_next(&mut self) {
+        self.prefetch_pending = false;
         self.prefetch_target = None;
         if self.repeat == Repeat::One || self.queue.len() < 2 {
             return;
@@ -172,6 +189,8 @@ impl App {
             self.random_other_index()
         } else if self.queue_pos + 1 < self.queue.len() {
             Some(self.queue_pos + 1)
+        } else if self.repeat == Repeat::All {
+            Some(0)
         } else {
             None
         };
@@ -264,6 +283,10 @@ impl App {
 
     fn finish_queue(&mut self) {
         self.player.position = self.audio.duration().as_secs_f64();
+        self.backend.cancel_download();
+        self.prepared = None;
+        self.prefetch_target = None;
+        self.prefetch_pending = false;
         self.audio.release();
     }
 

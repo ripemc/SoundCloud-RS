@@ -62,7 +62,6 @@ impl AudioEngine {
     pub fn play_protected(
         &mut self,
         mut protected: crate::playready::ProtectedAudio,
-        path: &Path,
         duration: Duration,
     ) -> Result<()> {
         if let Some(p) = &self.player {
@@ -73,13 +72,19 @@ impl AudioEngine {
         if let Some(mut old) = self.protected.take() {
             old.stop();
         }
-        if let Err(e) = protected.load(path, duration, self.volume) {
+        if let Err(e) = protected.start(duration, self.volume) {
             protected.stop();
             return Err(e);
         }
         self.protected = Some(protected);
         self.duration = duration;
         Ok(())
+    }
+
+    pub fn set_background(&self, background: bool) {
+        if let Some(p) = &self.protected {
+            p.set_background(background);
+        }
     }
 
     pub fn stop(&mut self) {

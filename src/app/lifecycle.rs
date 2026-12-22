@@ -85,6 +85,7 @@ impl App {
             player: PlayerState::default(),
             prepared: None,
             prefetch_target: None,
+            prefetch_pending: false,
             login: LoginUi::default(),
             updates: Default::default(),
             settings_tab: 0,
@@ -130,7 +131,7 @@ impl App {
         if let Some(session) = &app.session {
             if session.needs_refresh() {
                 app.refreshing = true;
-                app.backend.refresh(session.clone(), client_id.clone());
+                app.backend.refresh(session.clone());
             } else {
                 app.backend.me(false);
                 app.ensure_likes();
@@ -142,9 +143,6 @@ impl App {
         // which answer 404 for protected tracks.
         app.backend.discover_client_id();
 
-        // Warm PlayReady/PMP in the background so the first protected track
-        // does not stall on the cold CDM/trusted-input initialization.
-        crate::playready::start_prewarm(app.paths.data.join("playready"), app.paths.audio.clone());
         // Library sections are requested once the initial route is known.
         app.backend.trim_cache(app.settings.cache_limit_mb);
         #[cfg(feature = "playback-bench")]

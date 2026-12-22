@@ -63,6 +63,29 @@ impl App {
         }) else {
             return;
         };
+        // A public, session-free mixed queue exercises real downloads and transitions.
+        static START: OnceLock<Instant> = OnceLock::new();
+        let sec = START.get_or_init(Instant::now).elapsed().as_secs();
+        if sec >= 20
+            && self.queue.is_empty()
+            && let Ok(raw) = std::fs::read(root.join("mixed.json"))
+            && let Ok(tracks) = serde_json::from_slice::<Vec<Track>>(&raw)
+            && !tracks.is_empty()
+            && tracks.iter().all(Track::is_playable)
+        {
+            self.audio.set_volume(0.0);
+            self.repeat = Repeat::All;
+            self.play_track(tracks[0].clone(), tracks, 0);
+        }
+        if self.audio.position().as_secs() >= 35
+            && self.audio.duration().as_secs() > 45
+            && self.audio.position().as_secs() + 8 < self.audio.duration().as_secs()
+            && root.join("short.flag").is_file()
+        {
+            let _ = self
+                .audio
+                .seek(self.audio.duration() - Duration::from_secs(5));
+        }
         if self.queue.is_empty()
             && std::env::var_os("SC_BENCH_TRACK").is_some()
             && let Some(track) = self.track_view.as_ref().and_then(|v| v.data.clone())
@@ -125,9 +148,9 @@ impl App {
                 self.play_track(first, tracks, 0);
             }
         }
-        static START: OnceLock<Instant> = OnceLock::new();
+
         static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
-        let sec = START.get_or_init(Instant::now).elapsed().as_secs();
+
         if LAST.swap(sec, std::sync::atomic::Ordering::Relaxed) != sec
             && let Ok(mut log) = OpenOptions::new()
                 .create(true)
@@ -151,7 +174,13 @@ impl App {
         #[cfg(feature = "playback-bench")]
         self.benchmark_tick();
         if self.audio.is_active() && !self.player.loading && !self.audio.is_paused() {
-            self.player.position = self.audio.position().as_secs_f64();
+            let position = self.audio.position();
+            self.player.position = position.as_secs_f64();
+            if self.prefetch_pending
+                && self.audio.duration().saturating_sub(position) <= Duration::from_secs(45)
+            {
+                self.prefetch_next();
+            }
         }
         if let Some(error) = self.audio.take_error() {
             self.audio.stop();
@@ -210,6 +239,14 @@ impl App {
     }
 
     pub(super) fn deadlines(&self, ctx: &egui::Context) {
+        #[cfg(feature = "playback-bench")]
+        if self.queue.is_empty()
+            && std::env::var_os("SC_PLAYBACK_BENCH").is_some()
+            && std::env::var_os("SC_DATA_DIR")
+                .is_some_and(|p| PathBuf::from(p).join("mixed.json").is_file())
+        {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
         if self.settings_dirty {
             ctx.request_repaint_after(SAVE_DELAY.saturating_sub(self.last_save.elapsed()));
         }
