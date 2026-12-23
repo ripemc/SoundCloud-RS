@@ -1137,6 +1137,14 @@ impl PlayReadyEngine {
         }
     }
 
+    pub fn replay(&mut self) -> Result<()> {
+        self.notify_state.ended.store(false, Ordering::SeqCst);
+        if !self.seek(0.0) {
+            bail!("PlayReady restart failed");
+        }
+        self.begin_play()
+    }
+
     pub fn play(&self) {
         if let Some(engine) = &self.engine {
             let _ = unsafe { engine.Play() };

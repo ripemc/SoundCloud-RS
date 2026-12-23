@@ -1187,15 +1187,38 @@ async fn download_track(
     tx: &EventSink,
     store_path: &Path,
 ) -> Result<(PathBuf, Option<ProtectedAudio>)> {
-    let src = api.stream_source(track).await?;
-    let protected = src.kind == StreamKind::Hls && src.protocol == "ctr-encrypted-hls";
-    let mut dest = cache_dir.join(track.cache_key());
-    if protected {
-        dest.set_extension("mp4");
-        let pssh = cached_protected(&dest);
-        let player = download_playready_hls(api, track, &src, &dest, tx, store_path, pssh).await?;
-        return Ok((dest, Some(player)));
+    let dest = cache_dir.join(track.cache_key());
+    let mp4 = dest.with_extension("mp4");
+    let hint = track
+        .supported_transcodings()
+        .first()
+        .is_some_and(|t| t.format.protocol == "ctr-encrypted-hls");
+    let cached = if hint { cached_protected(&mp4) } else { None };
+    #[cfg(test)]
+    let tm = std::time::Instant::now();
+    // Resolve the fresh authorization concurrently with local CDM preparation.
+    // The response still decides which stream is actually used.
+    let (src, prepared) = if let Some(pssh) = cached {
+        let (source, ready) = tokio::join!(
+            api.stream_source(track),
+            prepare_cached(pssh, &mp4, tx, store_path)
+        );
+        (source?, Some(ready))
+    } else {
+        (api.stream_source(track).await?, None)
+    };
+    #[cfg(test)]
+    println!("SC timing resolve and cached prepare {:?}", tm.elapsed());
+    if src.kind == StreamKind::Hls && src.protocol == "ctr-encrypted-hls" {
+        let player = if let Some(ready) = prepared {
+            license_player(api, &src, &mp4, ready?).await?
+        } else {
+            let pssh = cached_protected(&mp4);
+            download_playready_hls(api, track, &src, &mp4, tx, store_path, pssh).await?
+        };
+        return Ok((mp4, Some(player)));
     }
+    drop(prepared);
     let cached = file_len(&dest) > 1024 && fmp4::playready_pssh_file(&dest).is_none();
     if src.kind == StreamKind::Hls && src.protocol.ends_with("encrypted-hls") {
         return Err(anyhow!(
@@ -1343,6 +1366,29 @@ async fn post_license(
         .context("license response")
 }
 
+async fn prepare_cached(
+    pssh: Vec<u8>,
+    dest: &Path,
+    tx: &EventSink,
+    store_path: &Path,
+) -> Result<(ProtectedAudio, Vec<u8>)> {
+    let path = dest.to_owned();
+    let check = async {
+        tokio::task::spawn_blocking(move || fmp4::ensure_read_ahead(&path))
+            .await
+            .context("prepare cached MP4")??;
+        Ok::<(), anyhow::Error>(())
+    };
+    let prepare = ProtectedAudio::prepare(
+        pssh,
+        store_path,
+        crate::playready::PLAYREADY_ORIGIN,
+        tx.ctx.clone(),
+    );
+    let ((), player) = tokio::try_join!(check, prepare)?;
+    Ok(player)
+}
+
 async fn download_playready_hls(
     api: &ApiClient,
     track: &Track,
@@ -1352,14 +1398,11 @@ async fn download_playready_hls(
     store_path: &Path,
     cached_pssh: Option<Vec<u8>>,
 ) -> Result<ProtectedAudio> {
-    let token = src
-        .license_token
-        .as_deref()
-        .ok_or_else(|| anyhow!("DRM-поток без licenseAuthToken"))?;
-    let cached = cached_pssh.is_some();
-    let (init_bytes, segments, pssh) = if let Some(pssh) = cached_pssh {
-        (Vec::new(), Vec::new(), pssh)
-    } else {
+    if let Some(pssh) = cached_pssh {
+        let ready = prepare_cached(pssh, dest, tx, store_path).await?;
+        return license_player(api, src, dest, ready).await;
+    }
+    let (init_bytes, segments, pssh) = {
         let mut playlist_url = url::Url::parse(&src.url)?;
         let mut playlist = fetch_playlist(api, &playlist_url).await?;
         if playlist.segments.is_empty() && !playlist.variants.is_empty() {
@@ -1379,31 +1422,52 @@ async fn download_playready_hls(
         (init_bytes, playlist.segments, pssh)
     };
 
-    let download_fut = async {
-        if cached {
-            let path = dest.to_owned();
-            tokio::task::spawn_blocking(move || fmp4::ensure_read_ahead(&path))
-                .await
-                .context("prepare cached MP4")??;
-            return Ok(());
-        }
-        download_protected_fmp4(api, track.id, &init_bytes, segments, dest, tx).await
-    };
+    let download_fut =
+        async { download_protected_fmp4(api, track.id, &init_bytes, segments, dest, tx).await };
     let prepare_fut = ProtectedAudio::prepare(
         pssh,
         store_path,
         crate::playready::PLAYREADY_ORIGIN,
         tx.ctx.clone(),
     );
-    let ((), (mut protected, challenge)) = tokio::try_join!(download_fut, prepare_fut)?;
+    #[cfg(test)]
+    let tm = std::time::Instant::now();
+    let ((), ready) = tokio::try_join!(download_fut, prepare_fut)?;
+    #[cfg(test)]
+    println!("SC timing prepare {:?}", tm.elapsed());
+    license_player(api, src, dest, ready).await
+}
+
+async fn license_player(
+    api: &ApiClient,
+    src: &StreamSource,
+    dest: &Path,
+    (mut protected, challenge): (ProtectedAudio, Vec<u8>),
+) -> Result<ProtectedAudio> {
+    let token = src
+        .license_token
+        .as_deref()
+        .ok_or_else(|| anyhow!("DRM-поток без licenseAuthToken"))?;
     let request = crate::playready::parse_license_request(&challenge)?;
     let mut license_url = url::Url::parse(PLAYREADY_LICENSE_URL)?;
     license_url
         .query_pairs_mut()
         .append_pair("license_token", token);
+    #[cfg(test)]
+    let tm = std::time::Instant::now();
     let license = post_license(api, &license_url, &request.headers, &request.challenge).await?;
+    #[cfg(test)]
+    println!("SC timing license {:?}", tm.elapsed());
+    #[cfg(test)]
+    let tm = std::time::Instant::now();
     protected.update_license(license).await?;
+    #[cfg(test)]
+    println!("SC timing update {:?}", tm.elapsed());
+    #[cfg(test)]
+    let tm = std::time::Instant::now();
     protected.preload(dest).await?;
+    #[cfg(test)]
+    println!("SC timing preload {:?}", tm.elapsed());
     Ok(protected)
 }
 
@@ -1925,6 +1989,67 @@ async fn finish_login(api: &ApiClient, tx: &EventSink, mut session: Session) {
 #[cfg(test)]
 mod playready_live_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "uses a local copy of Coraline and the online PlayReady service"]
+    fn live_playready_coraline_cache() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let api =
+                ApiClient::new(crate::client_id::FALLBACK_CLIENT_ID.into(), false, None).unwrap();
+            let track = api.track(1955170327).await.unwrap();
+            let dir = std::env::temp_dir().join("sc_coraline_cache_bench");
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join(track.cache_key()).with_extension("mp4");
+            std::fs::copy(std::env::var_os("SC_TEST_CACHE").unwrap(), &file).unwrap();
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let sink = EventSink {
+                epoch: 0,
+                tx,
+                ctx: egui::Context::default(),
+            };
+            for _ in 0..2 {
+                let started = std::time::Instant::now();
+                let (_, p) = download_track(&api, &track, &dir, &sink, &dir.join("playready"))
+                    .await
+                    .unwrap();
+                assert!(
+                    rx.try_iter()
+                        .all(|(_, ev)| !matches!(ev, AppEvent::DownloadProgress { .. }))
+                );
+                let mut engine = crate::audio::AudioEngine::new(0.0);
+                engine
+                    .play_protected(p.unwrap(), Duration::from_secs(108))
+                    .unwrap();
+                while engine.position() < Duration::from_millis(100) {
+                    assert!(started.elapsed() < Duration::from_secs(35));
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                println!("SC timing total {:?}", started.elapsed());
+                engine.seek(Duration::from_secs(106)).unwrap();
+                for _ in 0..100 {
+                    if engine.is_finished() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                let repeat = std::time::Instant::now();
+                assert!(engine.replay_finished());
+                loop {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    let pos = engine.position();
+                    if pos >= Duration::from_millis(100) && pos < Duration::from_secs(2) {
+                        break;
+                    }
+                    assert!(repeat.elapsed() < Duration::from_secs(4));
+                }
+                println!("SC timing replay {:?}", repeat.elapsed());
+                engine.stop();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            std::fs::remove_file(file).unwrap();
+        });
+    }
 
     #[test]
     #[ignore = "network + Windows PlayReady playback; uses a temporary data dir"]

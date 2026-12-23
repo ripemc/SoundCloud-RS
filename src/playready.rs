@@ -114,6 +114,7 @@ enum Command {
         file_url: String,
         reply: oneshot::Sender<Result<()>>,
     },
+    Replay,
     Pause,
     Resume,
     Seek(f64),
@@ -209,6 +210,19 @@ impl ProtectedAudio {
             .await
             .context("PlayReady media preload timed out")?
             .context("PlayReady worker exited")?
+    }
+
+    pub fn replay_finished(&self) -> bool {
+        let Ok(mut snapshot) = self.state.lock() else {
+            return false;
+        };
+        if !snapshot.finished || snapshot.error.is_some() || self.send(Command::Replay).is_err() {
+            return false;
+        }
+        snapshot.finished = false;
+        snapshot.paused = false;
+        snapshot.position = 0.0;
+        true
     }
 
     pub fn pause(&self) {
@@ -346,6 +360,16 @@ fn worker_main(
                 }
                 started = true;
             }
+            Ok(Command::Replay) => {
+                if let Err(e) = engine.replay() {
+                    if let Ok(mut snapshot) = state.lock() {
+                        snapshot.error = Some(e.to_string());
+                    }
+                    ctx.request_repaint();
+                    break;
+                }
+                started = true;
+            }
             Ok(Command::Pause) => engine.pause(),
             Ok(Command::Resume) => engine.play(),
             Ok(Command::Seek(seconds)) => {
@@ -378,7 +402,11 @@ fn worker_main(
             if wake {
                 ctx.request_repaint();
             }
-            if finished || failed {
+            // The UI either reuses this session immediately or drops it on transition.
+            if finished {
+                started = false;
+            }
+            if failed {
                 break;
             }
         }

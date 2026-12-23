@@ -236,6 +236,16 @@ impl App {
             return;
         }
         if auto && self.repeat == Repeat::One {
+            if self
+                .queue
+                .get(self.queue_pos)
+                .is_some_and(|t| self.current_is(t.id))
+                && self.audio.replay_finished()
+            {
+                self.player.position = 0.0;
+                self.player.seek_drag = None;
+                return;
+            }
             // A drained rodio queue has no source left to seek.
             self.start_current();
             return;

@@ -193,6 +193,10 @@ impl AudioEngine {
         self.protected.as_ref().and_then(|p| p.take_error())
     }
 
+    pub fn replay_finished(&self) -> bool {
+        self.protected.as_ref().is_some_and(|p| p.replay_finished())
+    }
+
     pub fn is_finished(&self) -> bool {
         if let Some(p) = &self.protected {
             return p.is_finished();
