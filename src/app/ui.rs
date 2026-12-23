@@ -153,6 +153,7 @@ impl App {
             .map_or(self.settings.top_height, |v| v[0])
             .max(52.0)
             + 6.0;
+        let drm = self.player.preparing_drm(self.backend.download_seq());
         let mut clicked = false;
         egui::Area::new(Id::unique("like-status-overlay"))
             .order(egui::Order::Foreground)
@@ -160,6 +161,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(if preparing { 258.0 } else { 190.0 });
                 clicked = like_progress(ui, false, pending, attention, preparing);
+                drm_progress(ui, drm);
             });
         if clicked && let Some(view) = self.like_view.as_mut() {
             view.open_verification();
@@ -1757,6 +1759,41 @@ fn like_progress(
     } else {
         "Снимаем лайк…"
     };
+    progress_card(
+        ui,
+        t,
+        compact,
+        attention,
+        label,
+        two_line.then_some("выполняется один раз."),
+    )
+}
+
+fn drm_progress(ui: &mut Ui, active: bool) {
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(Id::unique("drm-status"), active, 0.18);
+    if t > 0.0 {
+        progress_card(
+            ui,
+            t,
+            false,
+            false,
+            "Предзагрузка DRM,",
+            Some("может занять время..."),
+        );
+    }
+}
+
+fn progress_card(
+    ui: &mut Ui,
+    t: f32,
+    compact: bool,
+    attention: bool,
+    label: &str,
+    subtitle: Option<&str>,
+) -> bool {
+    let two_line = subtitle.is_some();
     let w = if compact { 34. } else { ui.available_width() };
     let (slot, response) = ui.allocate_exact_size(
         Vec2::new(w, if two_line { 52. } else { 34. }),
@@ -1813,11 +1850,11 @@ fn like_progress(
                 theme::TEXT
             },
         );
-        if two_line {
+        if let Some(subtitle) = subtitle {
             paint.text(
                 rect.left_center() + Vec2::new(34., 9.),
                 Align2::LEFT_CENTER,
-                "выполняется один раз.",
+                subtitle,
                 FontId::proportional(11.5),
                 theme::MUTED,
             );
@@ -1878,6 +1915,30 @@ fn first_like_preparation_status_is_two_lines() {
             like_progress(ui, false, Some(true), false, true);
             if frame == 2 {
                 assert!(ui.min_rect().height() >= 50.);
+            }
+        });
+    }
+}
+
+#[test]
+fn drm_card_stacks_below_like_status() {
+    let ctx = egui::Context::default();
+    for frame in 0..3 {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(280., 200.))),
+            time: Some(frame as f64),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| {
+            ui.set_width(190.);
+            like_progress(ui, false, Some(true), false, false);
+            let bottom = ui.min_rect().bottom();
+            drm_progress(ui, frame > 0);
+            if frame == 0 {
+                assert_eq!(ui.min_rect().bottom(), bottom);
+            }
+            if frame == 2 {
+                assert!(ui.min_rect().bottom() >= bottom + 52.);
             }
         });
     }

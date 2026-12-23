@@ -191,6 +191,7 @@ pub(super) struct PlayerState {
     pub(super) track: Option<Rc<Track>>,
     pub(super) loading: bool,
     pub(super) downloading_id: Option<u64>,
+    pub(super) drm_request: Option<(u64, u64)>,
     pub(super) received: u64,
     pub(super) total: Option<u64>,
     pub(super) position: f64,
@@ -198,6 +199,13 @@ pub(super) struct PlayerState {
 }
 
 impl PlayerState {
+    pub(super) fn preparing_drm(&self, seq: u64) -> bool {
+        self.loading
+            && self
+                .drm_request
+                .is_some_and(|(request, id)| request == seq && self.accepts_download(id))
+    }
+
     pub(super) fn accepts_download(&self, id: u64) -> bool {
         self.downloading_id == Some(id) && self.track.as_ref().is_some_and(|t| t.id == id)
     }
@@ -214,6 +222,7 @@ impl Default for PlayerState {
             track: None,
             loading: false,
             downloading_id: None,
+            drm_request: None,
             received: 0,
             total: None,
             position: 0.0,
@@ -269,4 +278,24 @@ fn first_page_does_not_repeat_during_loading_or_after_errors() {
     assert!(!p.needs_first_page());
     p.apply(false, Ok(Collection::default()));
     assert!(!p.needs_first_page());
+}
+
+#[test]
+fn drm_notice_requires_current_selected_download() {
+    let mut p = PlayerState::default();
+    p.track = Some(Rc::new(Track {
+        id: 42,
+        ..Default::default()
+    }));
+    p.drm_request = Some((7, 42));
+    assert!(!p.preparing_drm(7));
+    p.loading = true;
+    p.downloading_id = Some(42);
+    assert!(p.preparing_drm(7));
+    assert!(!p.preparing_drm(8));
+    p.drm_request = Some((7, 99));
+    assert!(!p.preparing_drm(7));
+    p.drm_request = Some((7, 42));
+    p.loading = false;
+    assert!(!p.preparing_drm(7));
 }

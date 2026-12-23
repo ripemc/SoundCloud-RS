@@ -183,6 +183,10 @@ pub enum AppEvent {
         duration_ms: u64,
         protected: Option<ProtectedAudio>,
     },
+    DrmPreparing {
+        id: u64,
+        seq: u64,
+    },
     TrackDownloading {
         id: u64,
     },
@@ -943,13 +947,13 @@ impl Backend {
             } else {
                 let _permit = sem.acquire().await.ok();
                 tx.send(AppEvent::TrackDownloading { id });
-                let first = download_track(&api, &track, &paths.audio, &tx, &store_path).await;
+                let first = download_track(&api, &track, &paths.audio, &tx, &store_path, seq).await;
                 // Retry a transient transport failure once. Never replay
                 // account operations, HTTP denials, local I/O or size errors.
                 if first.as_ref().is_err_and(transient_audio_error) {
                     tokio::time::sleep(Duration::from_millis(650)).await;
                     tx.send(AppEvent::TrackDownloading { id });
-                    download_track(&api, &track, &paths.audio, &tx, &store_path).await
+                    download_track(&api, &track, &paths.audio, &tx, &store_path, seq).await
                 } else {
                     first
                 }
@@ -1186,6 +1190,7 @@ async fn download_track(
     cache_dir: &Path,
     tx: &EventSink,
     store_path: &Path,
+    seq: u64,
 ) -> Result<(PathBuf, Option<ProtectedAudio>)> {
     let dest = cache_dir.join(track.cache_key());
     let mp4 = dest.with_extension("mp4");
@@ -1199,6 +1204,7 @@ async fn download_track(
     // Resolve the fresh authorization concurrently with local CDM preparation.
     // The response still decides which stream is actually used.
     let (src, prepared) = if let Some(pssh) = cached {
+        tx.send(AppEvent::DrmPreparing { id: track.id, seq });
         let (source, ready) = tokio::join!(
             api.stream_source(track),
             prepare_cached(pssh, &mp4, tx, store_path)
@@ -1213,6 +1219,7 @@ async fn download_track(
         let player = if let Some(ready) = prepared {
             license_player(api, &src, &mp4, ready?).await?
         } else {
+            tx.send(AppEvent::DrmPreparing { id: track.id, seq });
             let pssh = cached_protected(&mp4);
             download_playready_hls(api, track, &src, &mp4, tx, store_path, pssh).await?
         };
@@ -2010,11 +2017,16 @@ mod playready_live_tests {
             };
             for _ in 0..2 {
                 let started = std::time::Instant::now();
-                let (_, p) = download_track(&api, &track, &dir, &sink, &dir.join("playready"))
+                let (_, p) = download_track(&api, &track, &dir, &sink, &dir.join("playready"), 0)
                     .await
                     .unwrap();
+                let events: Vec<_> = rx.try_iter().collect();
+                assert!(events.iter().any(
+                    |(_, ev)| matches!(ev, AppEvent::DrmPreparing { id, seq: 0 } if *id == track.id)
+                ));
                 assert!(
-                    rx.try_iter()
+                    events
+                        .iter()
                         .all(|(_, ev)| !matches!(ev, AppEvent::DownloadProgress { .. }))
                 );
                 let mut engine = crate::audio::AudioEngine::new(0.0);
@@ -2084,7 +2096,7 @@ mod playready_live_tests {
                 tx,
                 ctx: egui::Context::default(),
             };
-            let (dest, protected) = download_track(&api, &track, &dir, &sink, &store)
+            let (dest, protected) = download_track(&api, &track, &dir, &sink, &store, 0)
                 .await
                 .unwrap();
             let protected = protected.expect("protected player");

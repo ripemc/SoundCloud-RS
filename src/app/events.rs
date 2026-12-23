@@ -400,6 +400,11 @@ impl App {
                         }
                     }
                 }
+                AppEvent::DrmPreparing { id, seq } => {
+                    if seq == self.backend.download_seq() {
+                        self.player.drm_request = Some((seq, id));
+                    }
+                }
                 AppEvent::TrackDownloading { id } => {
                     if self.player.accepts_download(id) {
                         self.player.loading = true;
