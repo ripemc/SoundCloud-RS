@@ -6,7 +6,7 @@
 
 A native Windows player designed to make SoundCloud easier to use in Russia, with built-in DPI bypass and Cloudflare WARP.
 
-SoundCloud RS — неофициальный клиент для Windows написанный на Rust, полностью без использования Electron, авторизация на WebView2. Плеер полностью портативный, один исполняемый EXE-файл.
+SoundCloud RS — неофициальный клиент для Windows написанный полностью на Rust. Плеер портативный, исполняемый одним EXE-файлом.
 
 ![Главная страница без авторизации](docs/home.png)
 
