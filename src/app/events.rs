@@ -100,9 +100,25 @@ impl App {
                                     me.username = u.username.clone();
                                     me.avatar_url = u.avatar_url.clone();
                                 }
+                                if let Some(session) = &mut self.session {
+                                    session.user = Some(UserLite::from(&u));
+                                    if let Err(e) = session.save(&self.paths.session_file()) {
+                                        self.toast(
+                                            format!("Ошибка сохранения сессии: {e}"),
+                                            ToastKind::Error,
+                                        );
+                                    }
+                                }
+                                if let Some(view) =
+                                    self.user_view.as_mut().filter(|v| v.user.id == id)
+                                {
+                                    view.user = u.clone();
+                                    if let Some(data) = &mut view.data {
+                                        std::rc::Rc::make_mut(data).user = u.clone();
+                                    }
+                                }
                                 if matches!(&self.route,Route::User(v) if v.id==id) {
                                     self.route = Route::User(u);
-                                    self.ensure_route();
                                 }
                                 self.toast("Профиль обновлён", ToastKind::Info);
                             }
@@ -111,10 +127,12 @@ impl App {
                                 p.description = u.description.clone().unwrap_or_default();
                                 p.original = Some(u);
                             }
-                            Err(e) => p.error = Some(e),
-                        }
-                        if save {
-                            self.backend.me(false);
+                            Err(e) => {
+                                p.error = Some(e);
+                                if save {
+                                    self.backend.me(false);
+                                }
+                            }
                         }
                     }
                 }

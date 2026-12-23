@@ -163,10 +163,10 @@ pub fn cover_bytes(path: &std::path::Path) -> Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
-        .map_err(|_| anyhow!("Не удалось открыть обложку"))?
+        .map_err(|_| anyhow!("Не удалось открыть изображение"))?
         .take(10 * 1024 * 1024 + 1)
         .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 10 * 1024 * 1024, "Обложка больше 10 МБ");
+    ensure!(bytes.len() <= 10 * 1024 * 1024, "Изображение больше 10 МБ");
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(6000);

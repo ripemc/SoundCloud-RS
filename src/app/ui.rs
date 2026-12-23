@@ -273,7 +273,11 @@ impl App {
         let profile_hovered =
             ctx.data(|d| d.get_temp::<bool>(profile_hover_id).unwrap_or_default());
         let profile_t = if self.session.is_some() {
-            ctx.animate_bool_with_time(profile_hover_id.with("anim"), profile_hovered, 0.22)
+            profile::ease(ctx.animate_bool_with_time(
+                profile_hover_id.with("anim"),
+                profile_hovered,
+                0.32,
+            ))
         } else {
             0.0
         };
