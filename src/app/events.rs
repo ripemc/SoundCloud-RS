@@ -75,9 +75,8 @@ impl App {
                     if append {
                         let before = self.likes.items.len();
                         self.likes.apply(true, result);
-                        let ids: Vec<u64> =
-                            self.likes.items[before..].iter().map(|t| t.id).collect();
-                        self.liked.extend(ids);
+                        self.liked
+                            .extend(self.likes.items[before..].iter().map(|t| t.id));
                     } else {
                         self.likes.apply(false, result);
                         self.liked = self.likes.items.iter().map(|t| t.id).collect();
@@ -91,6 +90,79 @@ impl App {
                         self.handle_list_error(e);
                     }
                 }
+                AppEvent::ProfileChange(id, save, result) => {
+                    if let Some(p) = self.profile.as_mut().filter(|p| p.id == id) {
+                        p.busy = false;
+                        match result {
+                            Ok(u) if save => {
+                                self.profile = None;
+                                if let Some(me) = &mut self.me {
+                                    me.username = u.username.clone();
+                                    me.avatar_url = u.avatar_url.clone();
+                                }
+                                if let Some(session) = &mut self.session {
+                                    session.user = Some(UserLite::from(&u));
+                                    if let Err(e) = session.save(&self.paths.session_file()) {
+                                        self.toast(
+                                            format!("Ошибка сохранения сессии: {e}"),
+                                            ToastKind::Error,
+                                        );
+                                    }
+                                }
+                                if let Some(view) =
+                                    self.user_view.as_mut().filter(|v| v.user.id == id)
+                                {
+                                    view.user = u.clone();
+                                    if let Some(data) = &mut view.data {
+                                        std::rc::Rc::make_mut(data).user = u.clone();
+                                    }
+                                }
+                                if matches!(&self.route,Route::User(v) if v.id==id) {
+                                    self.route = Route::User(u);
+                                }
+                                self.toast("Профиль обновлён", ToastKind::Info);
+                            }
+                            Ok(u) => {
+                                p.name = u.username.clone();
+                                p.description = u.description.clone().unwrap_or_default();
+                                p.original = Some(u);
+                            }
+                            Err(e) => {
+                                p.error = Some(e);
+                                if save {
+                                    self.backend.me(false);
+                                }
+                            }
+                        }
+                    }
+                }
+                AppEvent::PlaylistDeleted(id, result) => match result {
+                    Ok(()) => {
+                        self.editor = None;
+                        self.backend.cancel_playlist();
+                        self.playlist_view = None;
+                        self.home.playlist_pending = None;
+                        self.home.playlist_page = 0;
+                        self.home.expanded_playlist = None;
+                        self.nav
+                            .retain(|route| !matches!(route,Route::Playlist(p) if *p==id));
+                        self.playlists.reset();
+                        self.backend.my_playlists(false, None);
+                        if matches!(self.route,Route::Playlist(p) if p==id) {
+                            self.route = Route::Playlists;
+                            self.ensure_route();
+                        }
+                        self.toast("Плейлист удалён", ToastKind::Ok);
+                    }
+                    Err(msg) => {
+                        if let Some(e) = &mut self.editor {
+                            e.error = Some(msg);
+                            e.busy = false;
+                        } else {
+                            self.toast(msg, ToastKind::Error);
+                        }
+                    }
+                },
                 AppEvent::PlaylistSaved(result) => match result {
                     Err(msg) => {
                         if let Some(e) = &mut self.editor {
@@ -295,6 +367,14 @@ impl App {
                         self.dislike_failed.insert(id);
                     }
                 }
+                AppEvent::TailFailed(seq) => {
+                    if self.queue_seq.current(seq) {
+                        self.toast(
+                            "Не удалось загрузить продолжение плейлиста",
+                            ToastKind::Error,
+                        );
+                    }
+                }
                 AppEvent::QueueTail(seq, tracks) => {
                     if self.queue_seq.current(seq) && !self.queue.is_empty() {
                         Rc::make_mut(&mut self.queue).extend(tracks);
@@ -338,6 +418,11 @@ impl App {
                         }
                     }
                 }
+                AppEvent::DrmPreparing { id, seq } => {
+                    if seq == self.backend.download_seq() {
+                        self.player.drm_request = Some((seq, id));
+                    }
+                }
                 AppEvent::TrackDownloading { id } => {
                     if self.player.accepts_download(id) {
                         self.player.loading = true;
@@ -357,19 +442,48 @@ impl App {
                     }
                 }
                 AppEvent::TrackReady {
+                    seq,
                     id,
                     path,
                     duration_ms,
+                    protected,
                 } => {
+                    if seq != self.backend.download_seq() {
+                        continue;
+                    }
                     if self.player.accepts_download(id) {
-                        self.finish_download(&path, duration_ms);
+                        self.finish_download(&path, duration_ms, protected);
+                    } else if self.prefetch_target == Some(id) {
+                        self.prefetch_target = None;
+                        self.prepared = Some((
+                            id,
+                            PreparedTrack {
+                                path,
+                                duration_ms,
+                                protected,
+                            },
+                        ));
                     }
                 }
-                AppEvent::TrackError { id, message } => {
+                AppEvent::TrackError { seq, id, message } => {
+                    if seq != self.backend.download_seq() {
+                        continue;
+                    }
                     if self.player.accepts_download(id) {
                         self.player.loading = false;
                         self.player.downloading_id = None;
                         self.toast(message, ToastKind::Error);
+                        if let Some(toast) = self.toasts.last_mut() {
+                            toast.track_url = self
+                                .player
+                                .track
+                                .as_ref()
+                                .filter(|t| t.id == id)
+                                .and_then(|t| t.permalink_url.clone())
+                                .filter(|url| crate::shell::track_link(url));
+                        }
+                    } else if self.prefetch_target == Some(id) {
+                        self.prefetch_target = None;
                     }
                 }
                 AppEvent::ImageReady { url, image } => {
@@ -398,6 +512,7 @@ impl App {
                         continue;
                     }
                     self.editor = None;
+                    self.profile = None;
                     self.backend.invalidate_session();
                     self.me = me;
                     self.session = Some(session);
@@ -430,10 +545,12 @@ impl App {
                     self.follow_view = None;
                     self.user_view = None;
                     self.track_view = None;
+                    if self.me.is_none() {
+                        self.backend.me(false);
+                    }
                     self.toast("Вы вошли в SoundCloud", ToastKind::Ok);
                     self.route = Route::Home;
                     self.load_home(true);
-                    self.load_followings();
                 }
                 AppEvent::LoginFailed(e) => {
                     self.login.waiting = false;
@@ -443,6 +560,8 @@ impl App {
                 }
                 AppEvent::RefreshUnavailable(e) => {
                     self.refreshing = false;
+                    self.ensure_followings();
+                    self.ensure_likes();
                     self.toast(format!("Не удалось обновить вход: {e}"), ToastKind::Error);
                 }
                 AppEvent::Refreshed(result) => {
@@ -460,11 +579,11 @@ impl App {
                                 );
                             }
                             self.session = Some(s);
-                            self.backend.me();
+                            self.backend.me(false);
                             self.subscriptions = SubscriptionsState::default();
-                            self.load_followings();
+                            self.ensure_followings();
                             match self.route.clone() {
-                                Route::Home => self.load_home(true),
+                                Route::Home | Route::HomeSection(_) => self.load_home(true),
                                 Route::Likes => {
                                     self.likes = Page::default();
                                     self.likes.begin();
@@ -482,6 +601,7 @@ impl App {
                                 }
                                 _ => {}
                             }
+                            self.ensure_likes();
                         }
                         Err(e) => {
                             self.logout_local();
@@ -571,7 +691,7 @@ impl App {
                 }
                 AppEvent::ClientIdDiscovered(id) => {
                     self.settings.client_id = Some(id.clone());
-                    self.settings.client_id_at = auth::now_unix();
+                    self.settings.client_id_at = crate::auth::now_unix();
                     self.settings_dirty = true;
                     if id != self.api.client_id() {
                         self.api.set_client_id(id);
@@ -658,4 +778,104 @@ fn first_search_cannot_overwrite_popular() {
     assert_eq!(home.popular.items[0].id, 200);
     assert_eq!(search.tracks.items[0].id, 100);
     assert!(!home.popular.loading);
+}
+
+fn accept_event(current: u64, epoch: u64, event: &AppEvent) -> bool {
+    current == epoch
+        || !matches!(
+            event,
+            AppEvent::RefreshUnavailable(_)
+                | AppEvent::Refreshed(_)
+                | AppEvent::LoginFinished { .. }
+                | AppEvent::LoginFailed(_)
+                | AppEvent::Me(_)
+                | AppEvent::Followings(_)
+                | AppEvent::ReleaseLimited
+                | AppEvent::SubscriptionReleases(_)
+                | AppEvent::Radio { .. }
+                | AppEvent::ArtistTracks { .. }
+                | AppEvent::UserProfile { .. }
+                | AppEvent::TailFailed(..)
+                | AppEvent::QueueTail(..)
+                | AppEvent::Playlist(..)
+                | AppEvent::TrackPage(..)
+                | AppEvent::Likes { .. }
+                | AppEvent::LikeReady { .. }
+                | AppEvent::Liked { .. }
+                | AppEvent::ProfileChange(..)
+                | AppEvent::PlaylistDeleted(..)
+                | AppEvent::PlaylistSaved(_)
+                | AppEvent::Playlists { .. }
+                | AppEvent::MyTracks { .. }
+                | AppEvent::Recommendations { .. }
+        )
+}
+
+#[test]
+fn late_refresh_after_logout_is_ignored() {
+    let s = crate::auth::session_from_input("abcdefghijklmnop", None).unwrap();
+    let result = AppEvent::Refreshed(Ok(s));
+    assert!(accept_event(3, 3, &result));
+    assert!(!accept_event(4, 3, &result));
+    assert!(!accept_event(
+        4,
+        3,
+        &AppEvent::Refreshed(Err("late".into()))
+    ));
+    assert!(!accept_event(4, 3, &AppEvent::Me(Err("late".into()))));
+}
+#[test]
+fn rapid_track_switch_ignores_stale_downloads() {
+    let mut p = PlayerState::default();
+    for id in 1..=100 {
+        p.track = Some(Rc::new(Track {
+            id,
+            ..Default::default()
+        }));
+        p.downloading_id = Some(id);
+        assert!(!p.accepts_download(id - 1));
+        assert!(p.accepts_download(id));
+        p.downloading_id = None;
+        assert!(!p.accepts_download(id));
+    }
+}
+
+#[test]
+fn old_session_cannot_open_like_window() {
+    assert!(!accept_event(
+        2,
+        1,
+        &AppEvent::LikeReady {
+            user: 1,
+            id: 2,
+            like: true,
+            actual_liked: None
+        }
+    ));
+    assert!(!accept_event(
+        2,
+        1,
+        &AppEvent::Liked {
+            id: 2,
+            like: true,
+            result: Ok(())
+        }
+    ));
+}
+
+#[test]
+fn stale_social_events_are_rejected() {
+    for event in [
+        AppEvent::Followings(Ok(vec![])),
+        AppEvent::SubscriptionReleases(vec![]),
+        AppEvent::ReleaseLimited,
+        AppEvent::Radio {
+            seq: 1,
+            seed: Track::default(),
+            result: Err(String::new()),
+        },
+    ] {
+        assert!(!accept_event(2, 1, &event));
+        assert!(accept_event(2, 2, &event));
+    }
 }

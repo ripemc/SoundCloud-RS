@@ -1,0 +1,212 @@
+//! Application construction, persistence, network diagnostics and shutdown.
+use super::*;
+
+impl App {
+    pub fn new(cc: &impl raw_window_handle::HasWindowHandle, ctx: &egui::Context) -> Self {
+        #[cfg(feature = "playback-bench")]
+        crate::bench::sample("renderer");
+        theme::install(ctx);
+
+        let paths = AppPaths::discover();
+        let mut settings = Settings::load(&paths.settings_file());
+        let fresh = crate::auth::now_unix() - settings.client_id_at < 7 * 24 * 3600;
+        let stored_client_id = settings
+            .client_id
+            .clone()
+            .filter(|id| id.len() >= 20 && id != client_id::LEGACY_CLIENT_ID);
+        let client_id = stored_client_id
+            .clone()
+            .filter(|_| fresh)
+            .unwrap_or_else(|| client_id::FALLBACK_CLIENT_ID.to_string());
+        if stored_client_id.is_none() {
+            settings.client_id = None;
+        }
+
+        let api = ApiClient::new(
+            client_id.clone(),
+            settings.bypass,
+            settings.warp.then(|| paths.warp_file()),
+        )
+        .expect("HTTP client");
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let backend =
+            Backend::new(api.clone(), tx, ctx.clone(), paths.clone()).expect("network runtime");
+        let audio = AudioEngine::new(settings.volume);
+        let session = Session::load(&paths.session_file());
+        if let Some(s) = &session {
+            api.set_token(Some(s.access_token.clone()));
+        }
+        api.configure_fast_like(&paths.fast_like_file());
+        let dislikes = DislikeStore::load(&paths.dislikes_file());
+
+        let mut app = Self {
+            paths,
+            settings,
+            api,
+            backend,
+            rx,
+            images: ImageCache::default(),
+            audio,
+            session,
+            me: None,
+            liked: HashSet::new(),
+            dislikes,
+            dislike_pending: HashSet::new(),
+            dislike_failed: HashSet::new(),
+            route: Route::Home,
+            nav: Vec::new(),
+            search: SearchState::default(),
+            route_changed: None,
+            editor: None,
+            profile: None,
+            home: HomeState::default(),
+            likes: Page::default(),
+            playlists: Page::default(),
+            my_tracks: Page::default(),
+            recs: Page::default(),
+            recs_seed: None,
+            for_you: Page::default(),
+            for_you_seed: None,
+            playlist_view: None,
+            artist_tracks: Page::default(),
+            artist_seq: 0,
+            user_view: None,
+            track_view: None,
+            subscriptions: SubscriptionsState::default(),
+            following_ids: HashSet::new(),
+            follow_pending: HashSet::new(),
+            pending_follow: None,
+            follow_view: None,
+            release_popup: None,
+            queue: Rc::default(),
+            queue_pos: 0,
+            shuffle: false,
+            repeat: Repeat::Off,
+            player: PlayerState::default(),
+            prepared: None,
+            prefetch_target: None,
+            prefetch_pending: false,
+            login: LoginUi::default(),
+            updates: Default::default(),
+            settings_tab: 0,
+            settings_open: false,
+            net_check: None,
+            net_check_running: false,
+            net_check_open: false,
+            panel_draft: None,
+            like_view: None,
+            pending_likes: HashMap::new(),
+            queue_open: false,
+            hotkey_draft: None,
+            toasts: Vec::new(),
+            home_seq: 0,
+            refreshing: false,
+            last_refresh_attempt: None,
+            pending_paste: false,
+            settings_dirty: false,
+            last_save: Instant::now(),
+            cache_size: None,
+            minimized_at: None,
+            queue_seq: PlaybackGeneration::default(),
+            radio_seq: PlaybackGeneration::default(),
+            window_style_applied: false,
+            logic_frames: 0,
+            taskbar: None,
+            smtc: None,
+            synced_playing: false,
+            synced_track: None,
+            synced_pos_ms: 0,
+        };
+
+        #[cfg(feature = "playback-bench")]
+        crate::bench::sample("backend");
+        #[cfg(feature = "playback-bench")]
+        if app.session.is_none() && crate::bench::isolate() {
+            app.taskbar = crate::taskbar::TaskbarButtons::install(cc, ctx);
+            crate::bench::sample("taskbar");
+            app.smtc = crate::smtc::MediaControls::install(cc, ctx);
+            crate::bench::sample("media");
+            return app;
+        }
+        if let Some(session) = &app.session {
+            if session.needs_refresh() {
+                app.refreshing = true;
+                app.backend.refresh(session.clone());
+            } else {
+                app.backend.me(false);
+                app.ensure_likes();
+            }
+        }
+
+        // Always refresh the web API client id in the background; a stored id
+        // may be an old SoundCloud value that only exposes MP3 transcodings
+        // which answer 404 for protected tracks.
+        app.backend.discover_client_id();
+
+        // Library sections are requested once the initial route is known.
+        app.backend.trim_cache(app.settings.cache_limit_mb);
+        #[cfg(feature = "playback-bench")]
+        crate::bench::sample("requests");
+        app.taskbar = crate::taskbar::TaskbarButtons::install(cc, ctx);
+        app.smtc = crate::smtc::MediaControls::install(cc, ctx);
+        #[cfg(feature = "playback-bench")]
+        crate::bench::sample("media");
+        app.start_net_check(false);
+        app.restore_update();
+        app
+    }
+
+    pub(super) fn save_settings(&mut self) {
+        self.settings.volume = self.audio.volume();
+        if let Err(e) = self.settings.save(&self.paths.settings_file()) {
+            self.toast(
+                format!("Не удалось сохранить настройки: {e}"),
+                ToastKind::Error,
+            );
+        }
+        self.settings_dirty = false;
+        self.last_save = Instant::now();
+    }
+
+    pub(super) fn start_net_check(&mut self, open: bool) {
+        self.net_check_running = true;
+        if open {
+            self.net_check_open = true;
+        }
+        self.backend
+            .net_check(self.settings.bypass, self.settings.warp);
+    }
+
+    pub(super) fn restart_app(&mut self) {
+        self.save_settings();
+        let mut args = std::env::args_os().skip(1);
+        let mut keep = Vec::new();
+        while let Some(arg) = args.next() {
+            if arg == "--resume-update" {
+                args.next();
+            } else {
+                keep.push(arg);
+            }
+        }
+        match std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(exe).args(keep).spawn())
+        {
+            Ok(_) => {
+                self.updates = Default::default();
+                std::process::exit(0)
+            }
+            Err(_) => self.toast("Не удалось перезапустить плеер", ToastKind::Error),
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if !self.updates.closing {
+            self.save_settings();
+        }
+        if let Some(s) = &mut self.session {
+            s.zeroize();
+        }
+    }
+}

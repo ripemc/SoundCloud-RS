@@ -220,6 +220,9 @@ impl App {
         if n == 0 {
             return;
         }
+        for cover in tracks.iter().take(n).filter_map(Track::cover_url) {
+            self.images.get(ui.ctx(), cover, &self.backend);
+        }
         let i = self.home.featured % n;
         let t = &tracks[i];
         let (r, id) =
@@ -481,7 +484,7 @@ impl App {
                                 .clicked()
                             {
                                 self.images.retry_failed();
-                                self.load_home(true);
+                                self.refresh_home();
                             }
                             if ui
                                 .link(RichText::new("Все треки").size(12.).color(theme::MUTED))
@@ -506,7 +509,7 @@ impl App {
                             if let Some(error) = &page.error {
                                 ui.label(error);
                                 if ui.link("Повторить").clicked() {
-                                    self.load_home(true);
+                                    self.refresh_home();
                                 }
                             } else {
                                 ui.label("Треков пока нет");
@@ -648,7 +651,11 @@ impl App {
             return;
         }
         if n == 0 {
-            ui.label("Здесь будут твои плейлисты");
+            if self.playlists.loading {
+                ui.spinner();
+            } else {
+                ui.label("Здесь будут твои плейлисты");
+            }
             return;
         }
         let mut index = self.home.playlist_page.min(n - 1);
@@ -717,7 +724,7 @@ impl App {
             self.backend.playlist(pl.id);
         }
         let view = self.playlist_view.as_ref().filter(|v| v.id == pl.id);
-        let failed = view.is_some_and(|v| v.error.is_some());
+        let failed = view.and_then(|v| v.error.clone());
         let full = view.and_then(|v| v.data.clone());
         let loading = partial && full.is_none();
         let playlist = full.as_deref().unwrap_or(pl);
@@ -754,8 +761,9 @@ impl App {
             });
             ui.vertical(|ui| {
                 ui.set_width(width - size - 10.);
-                if failed {
-                    if ui.link("Повторить загрузку").clicked() {
+                if let Some(error) = failed {
+                    if ui.link("Повторить загрузку").on_hover_text(error).clicked()
+                    {
                         self.backend.cancel_playlist();
                         self.playlist_view = None;
                     }

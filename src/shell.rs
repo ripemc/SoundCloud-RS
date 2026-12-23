@@ -100,3 +100,33 @@ fn open_url(url: &str) -> bool {
         }
     }
 }
+
+pub(crate) fn track_link(link: &str) -> bool {
+    link.starts_with("https://soundcloud.com/")
+        && !link
+            .chars()
+            .any(|c| c.is_control() || c == '"' || c == '\\')
+        && url::Url::parse(link).is_ok_and(|u| {
+            u.host_str() == Some("soundcloud.com")
+                && u.path().split('/').filter(|p| !p.is_empty()).count() == 2
+                && u.query().is_none()
+                && u.fragment().is_none()
+        })
+}
+pub(crate) fn open_track(link: &str) -> bool {
+    track_link(link) && open_url(link)
+}
+#[test]
+fn only_track_links() {
+    assert!(track_link(
+        "https://soundcloud.com/ondaandar-music/coraline"
+    ));
+    for url in [
+        "file:///tmp/test",
+        "https://soundcloud.com.evil.invalid/a/b",
+        "https://soundcloud.com/a/b?token=hidden",
+        "https://soundcloud.com/a/b/s-private",
+    ] {
+        assert!(!track_link(url));
+    }
+}

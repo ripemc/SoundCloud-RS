@@ -144,15 +144,16 @@ impl Host {
         let hidden = window.is_minimized() == Some(true);
         if hidden && let Painter::D3d(renderer) = &p.painter {
             let since = *p.minimized_since.get_or_insert(started);
-            let suspend_at = since + std::time::Duration::from_secs(30);
+            let suspend_at = since + crate::app::BACKGROUND_DELAY;
             if started >= suspend_at {
-                // On a failed readback keep the live device. Retry no sooner than 30s.
+                // On a failed readback keep the live device. Retry after the next grace period.
                 if let Ok(saved) = renderer.snapshot(p.app.background_images()) {
                     p.painter = Painter::Suspended(saved);
                     #[cfg(feature = "playback-bench")]
                     crate::bench::sample("suspended");
                 } else {
                     p.minimized_since = Some(started);
+                    self.deadline = Some(started + crate::app::BACKGROUND_DELAY);
                 }
             } else {
                 self.deadline = Some(suspend_at);
@@ -255,6 +256,9 @@ impl Host {
                 #[cfg(feature = "playback-bench")]
                 crate::bench::sample("present");
                 window.set_visible(true);
+                if p.app.take_start_minimized() {
+                    window.set_minimized(true);
+                }
                 p.first = false;
             }
             let viewport = out

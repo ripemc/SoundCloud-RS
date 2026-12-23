@@ -364,7 +364,9 @@ impl App {
             &profile.latest
         };
         let following = self.following_ids.contains(&user.id);
-        let pending = self.follow_pending.contains(&user.id);
+        let pending =
+            self.follow_pending.contains(&user.id) || self.subscriptions.loading || self.refreshing;
+        let unknown = !self.subscriptions.loaded;
         let can_follow = self.session.is_some() && self.me.as_ref().map(|m| m.id) != Some(user.id);
         let target_user = user;
         let mut child_ui = ui.new_child(
@@ -404,14 +406,48 @@ impl App {
                 .map(str::trim)
                 .filter(|d| !d.is_empty())
             {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(theme::display_text(desc))
-                            .size(11.5)
-                            .color(theme::MUTED),
+                let id = Id::unique(("artist-description", user.id));
+                if ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new(theme::display_text(desc))
+                                .size(11.5)
+                                .color(theme::MUTED),
+                        )
+                        .truncate()
+                        .sense(Sense::click()),
                     )
-                    .truncate(),
-                );
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Прочитать полностью")
+                    .clicked()
+                {
+                    ui.ctx().data_mut(|d| d.insert_temp(id, true));
+                }
+                if ui
+                    .ctx()
+                    .data(|d| d.get_temp::<bool>(id).unwrap_or_default())
+                {
+                    let modal = egui::Modal::new(id)
+                        .frame(theme::card().inner_margin(18))
+                        .show(ui.ctx(), |ui| {
+                            ui.set_width(500f32.min(ui.ctx().content_rect().width() - 60.));
+                            ui.heading(theme::display_text(user.name()));
+                            ui.add_space(10.);
+                            ScrollArea::vertical()
+                                .max_height(ui.ctx().content_rect().height() * 0.55)
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(theme::display_text(desc))
+                                            .wrap()
+                                            .selectable(true),
+                                    );
+                                });
+                            ui.button("Закрыть").clicked()
+                        });
+                    if modal.inner || modal.should_close() {
+                        ui.ctx().data_mut(|d| d.remove::<bool>(id));
+                    }
+                }
             } else {
                 ui.add_space(if compact { 1.0 } else { 2.0 });
             }
@@ -455,6 +491,8 @@ impl App {
                     };
                     let label = if pending {
                         "…"
+                    } else if unknown {
+                        "Проверить статус"
                     } else if following {
                         "Вы подписаны"
                     } else {
@@ -473,8 +511,12 @@ impl App {
                     .clicked()
                         && !pending
                     {
-                        self.follow_pending.insert(target_user.id);
-                        self.pending_follow = Some((target_user.clone(), !following));
+                        if unknown {
+                            self.load_followings();
+                        } else {
+                            self.follow_pending.insert(target_user.id);
+                            self.pending_follow = Some((target_user.clone(), !following));
+                        }
                     }
                 }
             });

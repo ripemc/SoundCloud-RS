@@ -159,6 +159,11 @@ impl App {
                                 ui.label(RichText::new(icon).size(15.0).color(color));
                                 ui.label(RichText::new(&toast.text).size(12.0).color(theme::TEXT));
                             });
+                            if let Some(link) = &toast.track_url
+                                && ui.link("Открыть в SoundCloud").clicked()
+                            {
+                                crate::shell::open_track(link);
+                            }
                         });
                 }
             });

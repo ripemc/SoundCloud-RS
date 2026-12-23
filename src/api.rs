@@ -42,6 +42,8 @@ pub struct StreamSource {
     pub url: String,
     pub kind: StreamKind,
     pub mime: String,
+    pub protocol: String,
+    pub license_token: Option<String>,
 }
 
 const FAST_LIKE_MAGIC: &[u8; 4] = b"SCFL";
@@ -212,12 +214,19 @@ fn datadome_from_set_cookie(raw: &str) -> Option<String> {
     (!val.is_empty()).then(|| val.to_owned())
 }
 
+// Snapshots share only the profile for their own token. A token change
+// atomically detaches both values, including any in-flight /me request.
+#[derive(Clone, Default)]
+struct Identity {
+    token: Option<Arc<str>>,
+    profile: Arc<tokio::sync::OnceCell<Me>>,
+}
+
 #[derive(Clone)]
 pub struct ApiClient {
     http: Client,
     client_id: Arc<RwLock<String>>,
-    token: Arc<RwLock<Option<String>>>,
-    me_id: Arc<RwLock<Option<u64>>>,
+    identity: Arc<RwLock<Identity>>,
     fast_like: Arc<RwLock<Option<FastLikeSession>>>,
     fast_like_file: Arc<RwLock<Option<PathBuf>>>,
     proxy_url: Option<String>,
@@ -255,9 +264,8 @@ impl ApiClient {
         let http = builder.build().context("build HTTP client")?;
         Ok(Self {
             http,
-            client_id: Arc::new(RwLock::new(client_id)),
-            token: Arc::new(RwLock::new(None)),
-            me_id: Arc::new(RwLock::new(None)),
+            client_id: Arc::new(RwLock::new(normalize_client_id(client_id))),
+            identity: Default::default(),
             fast_like: Arc::new(RwLock::new(None)),
             fast_like_file: Arc::new(RwLock::new(None)),
             proxy_url,
@@ -271,6 +279,9 @@ impl ApiClient {
             .map(|url| format!("--proxy-server={url}"))
     }
 
+    pub(crate) fn update_warp(&self) -> Option<Arc<crate::warp::WarpManager>> {
+        self.warp.clone()
+    }
     pub fn warp_status(&self) -> Option<String> {
         self.warp.as_ref().map(|w| w.status_text())
     }
@@ -285,29 +296,35 @@ impl ApiClient {
 
     pub fn set_client_id(&self, id: impl Into<String>) {
         if let Ok(mut guard) = self.client_id.write() {
-            *guard = id.into();
+            *guard = normalize_client_id(id.into());
         }
     }
 
     pub fn token(&self) -> Option<String> {
-        self.token.read().ok().and_then(|g| g.clone())
+        self.identity
+            .read()
+            .ok()?
+            .token
+            .as_deref()
+            .map(str::to_owned)
     }
 
     pub fn session_snapshot(&self) -> Self {
         Self {
-            token: Arc::new(RwLock::new(self.token())),
-            me_id: Arc::new(RwLock::new(self.me_id.read().ok().and_then(|id| *id))),
+            identity: Arc::new(RwLock::new(
+                self.identity.read().map(|g| g.clone()).unwrap_or_default(),
+            )),
             ..self.clone()
         }
     }
 
     pub fn set_token(&self, token: Option<String>) {
         let cleared = token.is_none();
-        if let Ok(mut guard) = self.token.write() {
-            *guard = token;
-        }
-        if let Ok(mut id) = self.me_id.write() {
-            *id = None;
+        if let Ok(mut identity) = self.identity.write() {
+            *identity = Identity {
+                token: token.map(Arc::from),
+                ..Default::default()
+            };
         }
         if cleared {
             self.clear_fast_like();
@@ -427,7 +444,9 @@ impl ApiClient {
             return Err(anyhow!("Нужен вход в аккаунт SoundCloud."));
         }
         if !response.status().is_success() {
-            self.clear_fast_like();
+            if response.status() == StatusCode::FORBIDDEN {
+                self.clear_fast_like();
+            }
             return Ok(false);
         }
         let set_cookie = response
@@ -454,15 +473,28 @@ impl ApiClient {
         Ok(true)
     }
 
+    pub(crate) async fn shared_profile(&self) -> Result<Me> {
+        // Freeze the token before awaiting so a concurrent logout cannot
+        // put the next account's data into an older snapshot.
+        let snapshot = self.session_snapshot();
+        let profile = snapshot
+            .identity
+            .read()
+            .map_err(|_| anyhow!("Profile unavailable"))?
+            .profile
+            .clone();
+        profile.get_or_try_init(|| snapshot.me()).await.cloned()
+    }
     pub(crate) async fn current_user_id(&self) -> Result<u64> {
-        if let Some(id) = self.me_id.read().ok().and_then(|x| *x) {
+        if let Some(id) = self
+            .identity
+            .read()
+            .ok()
+            .and_then(|g| g.profile.get().map(|me| me.id))
+        {
             return Ok(id);
         }
-        let me = self.me().await?;
-        if let Ok(mut slot) = self.me_id.write() {
-            *slot = Some(me.id);
-        }
-        Ok(me.id)
+        Ok(self.shared_profile().await?.id)
     }
 
     pub async fn search_tracks(
@@ -617,7 +649,7 @@ impl ApiClient {
                 break;
             }
             let mut chunk: Vec<_> = p.tracks.drain(i..(i + 10).min(p.tracks.len())).collect();
-            self.hydrate_tracks(&mut chunk).await;
+            self.hydrate_tracks(&mut chunk).await?;
             p.tracks.splice(i..i, chunk);
         }
         Ok(p)
@@ -625,13 +657,13 @@ impl ApiClient {
 
     pub async fn playlist(&self, id: u64) -> Result<Playlist> {
         let mut playlist: Playlist = self.get_json(&format!("/playlists/{id}"), &[]).await?;
-        self.hydrate_tracks(&mut playlist.tracks).await;
+        self.hydrate_tracks(&mut playlist.tracks).await?;
         Ok(playlist)
     }
 
     /// SoundCloud returns large playlists with most entries reduced to bare ids
     /// (no title/media). Re-fetch those ids in batches to get full track data.
-    pub(crate) async fn hydrate_tracks(&self, tracks: &mut Vec<Track>) {
+    pub(crate) async fn hydrate_tracks(&self, tracks: &mut Vec<Track>) -> Result<()> {
         use std::collections::HashMap;
 
         let missing: Vec<u64> = tracks
@@ -641,7 +673,7 @@ impl ApiClient {
             .filter(|id| *id != 0)
             .collect();
         if missing.is_empty() {
-            return;
+            return Ok(());
         }
         let mut found: HashMap<u64, Track> = HashMap::with_capacity(missing.len());
         for chunk in missing.chunks(50) {
@@ -650,16 +682,11 @@ impl ApiClient {
                 .map(|id| id.to_string())
                 .collect::<Vec<_>>()
                 .join(",");
-            match self
+            for track in self
                 .get_json::<Vec<Track>>("/tracks", &[("ids", ids)])
-                .await
+                .await?
             {
-                Ok(list) => {
-                    for track in list {
-                        found.insert(track.id, track);
-                    }
-                }
-                Err(e) => eprintln!("hydrate tracks: {e:#}"),
+                found.insert(track.id, track);
             }
         }
         for track in tracks.iter_mut() {
@@ -670,6 +697,7 @@ impl ApiClient {
             }
         }
         tracks.retain(|t| !t.is_placeholder());
+        Ok(())
     }
 
     pub async fn user(&self, id: u64) -> Result<User> {
@@ -807,21 +835,101 @@ impl ApiClient {
     }
 
     pub async fn stream_source(&self, track: &Track) -> Result<StreamSource> {
+        #[cfg(feature = "playback-bench")]
+        if std::env::var_os("SC_BENCH_FORCE_WIDGET").is_some() {
+            return Err(NoNativeStream.into());
+        }
+        let first = self.resolve_candidates(track).await;
+        if !first.as_ref().is_err_and(|e| e.is::<NoNativeStream>()) {
+            return first;
+        }
+        let metadata_client = self.client_id();
+        let mut fresh = self.track_public(track.id).await?;
+        anyhow::ensure!(
+            fresh.id == track.id && fresh.is_playable(),
+            "Трек недоступен"
+        );
+        let mut last = self.resolve_candidates(&fresh).await;
+        if !last.as_ref().is_err_and(|e| e.is::<NoNativeStream>()) {
+            return last;
+        }
+        // If the stored client id only exposes stale MP3 renditions, refresh it
+        // from SoundCloud's hydration and fall back to the bundled web id.
+        let target = crate::client_id::discover(&self.http)
+            .await
+            .unwrap_or_else(|_| crate::client_id::FALLBACK_CLIENT_ID.to_string());
+        if self.client_id() == metadata_client {
+            self.set_client_id(target);
+        }
+        if self.client_id() != metadata_client {
+            fresh = self.track_public(track.id).await?;
+            anyhow::ensure!(
+                fresh.id == track.id && fresh.is_playable(),
+                "Трек недоступен"
+            );
+            last = self.resolve_candidates(&fresh).await;
+            if !last.as_ref().is_err_and(|e| e.is::<NoNativeStream>()) {
+                return last;
+            }
+        }
+        self.log_stream_failure(&fresh);
+        last
+    }
+
+    fn log_stream_failure(&self, track: &Track) {
+        if std::env::var("SC_STREAM_DIAGNOSTICS").as_deref() != Ok("1") {
+            return;
+        }
+        let count = track.media.as_ref().map_or(0, |m| m.transcodings.len());
+        let line = format!(
+            "{} no_native_stream candidates={count}\n",
+            crate::auth::now_unix()
+        );
+        let path = crate::paths::AppPaths::discover()
+            .data
+            .join("stream-error.log");
+        Self::append_diagnostic(&path, &line);
+    }
+
+    fn append_diagnostic(path: &std::path::Path, line: &str) {
+        use std::io::Write;
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let Ok(_guard) = LOCK.lock() else {
+            return;
+        };
+        let reset = path
+            .metadata()
+            .is_ok_and(|m| m.len().saturating_add(line.len() as u64) > 512 * 1024);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(!reset)
+            .truncate(reset)
+            .open(path)
+        {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+    async fn resolve_candidates(&self, track: &Track) -> Result<StreamSource> {
         let candidates = track.supported_transcodings();
         if candidates.is_empty() {
-            return Err(anyhow!("track has no supported stream"));
+            return Err(NoNativeStream.into());
         }
         let mut last_err = None;
         for transcoding in candidates {
+            if transcoding.format.protocol == "cbc-encrypted-hls" {
+                continue;
+            }
             match self
                 .resolve_transcoding(transcoding, track.track_authorization.as_deref())
                 .await
             {
                 Ok(src) => return Ok(src),
+                Err(e) if status_of(&e) == Some(404) => {}
                 Err(e) => last_err = Some(e),
             }
         }
-        Err(last_err.unwrap_or_else(|| anyhow!("track has no supported stream")))
+        Err(last_err.unwrap_or_else(|| NoNativeStream.into()))
     }
 
     async fn resolve_transcoding(
@@ -868,10 +976,18 @@ impl ApiClient {
         } else {
             StreamKind::Hls
         };
+        let license_token = v
+            .get("licenseAuthToken")
+            .or_else(|| v.get("license_token"))
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         Ok(StreamSource {
             url: media_url.to_string(),
             kind,
             mime: transcoding.format.mime_type.clone(),
+            protocol: transcoding.format.protocol.clone(),
+            license_token,
         })
     }
 
@@ -916,6 +1032,39 @@ impl ApiClient {
     }
 
     async fn get_json_url<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
+        match self.get_json_once(url, true).await {
+            Err(e) if retry_read(&e) => {
+                tokio::time::sleep(Duration::from_millis(650)).await;
+                self.get_json_once(url, true).await
+            }
+            result => result,
+        }
+    }
+
+    async fn get_json_url_anonymous<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
+        match self.get_json_once(url, false).await {
+            Err(e) if retry_read(&e) => {
+                tokio::time::sleep(Duration::from_millis(650)).await;
+                self.get_json_once(url, false).await
+            }
+            result => result,
+        }
+    }
+
+    /// Public track metadata without the account OAuth header. SoundCloud
+    /// serves legacy MP3-only transcodings when an OAuth token is attached,
+    /// which hides the AAC CENC renditions and makes protected tracks appear
+    /// unplayable.
+    async fn track_public(&self, id: u64) -> Result<Track> {
+        let url = self.url_with_client_id(&format!("/tracks/{id}"), &[])?;
+        self.get_json_url_anonymous(url.as_str()).await
+    }
+
+    async fn get_json_once<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        authorized: bool,
+    ) -> Result<T> {
         let mut parsed = Url::parse(url).context("invalid API URL")?;
         if parsed.scheme() != "https" {
             return Err(anyhow!("insecure API URL"));
@@ -931,8 +1080,10 @@ impl ApiClient {
                 .append_pair("client_id", &self.client_id());
         }
         let mut req = self.http.get(parsed);
-        if let Some(token) = self.token() {
-            req = req.header("Authorization", format!("OAuth {token}"));
+        if authorized {
+            if let Some(token) = self.token() {
+                req = req.header("Authorization", format!("OAuth {token}"));
+            }
         }
         let resp = req.send().await.context("API request")?;
         if !resp.status().is_success() {
@@ -961,6 +1112,14 @@ impl ApiClient {
     }
 }
 
+fn normalize_client_id(id: String) -> String {
+    if id == crate::client_id::LEGACY_CLIENT_ID {
+        crate::client_id::FALLBACK_CLIENT_ID.to_string()
+    } else {
+        id
+    }
+}
+
 pub fn is_trusted_host(host: &str) -> bool {
     host == "sndcdn.com"
         || host.ends_with(".sndcdn.com")
@@ -972,6 +1131,20 @@ pub fn is_trusted_host(host: &str) -> bool {
         || host.ends_with(".soundcloud.io")
 }
 
+fn retry_read(error: &anyhow::Error) -> bool {
+    matches!(status_of(error), Some(408 | 500 | 502..=504))
+        || error
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(|e| e.is_timeout() || e.is_connect() || e.is_body())
+}
+#[derive(Debug)]
+pub(crate) struct NoNativeStream;
+impl std::fmt::Display for NoNativeStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Нет доступного аудиопотока для этого трека")
+    }
+}
+impl std::error::Error for NoNativeStream {}
 pub fn status_of(err: &anyhow::Error) -> Option<u16> {
     err.downcast_ref::<ApiError>().map(|e| e.status)
 }
@@ -1156,4 +1329,66 @@ fn response_limit_includes_chunked_bodies() {
             }
         });
     server.join().unwrap();
+}
+
+#[tokio::test]
+async fn snapshots_share_profile_only_inside_one_login() {
+    let api = ApiClient::new("test".into(), false, None).unwrap();
+    api.set_token(Some("a".into()));
+    let first = api.session_snapshot();
+    let second = api.session_snapshot();
+    let cache = first.identity.read().unwrap().profile.clone();
+    cache
+        .set(Me {
+            id: 101,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(second.current_user_id().await.unwrap(), 101);
+    assert_eq!(api.shared_profile().await.unwrap().id, 101);
+    api.set_token(Some("b".into()));
+    let next = api.identity.read().unwrap().profile.clone();
+    assert!(next.get().is_none());
+    next.set(Me {
+        id: 202,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(first.shared_profile().await.unwrap().id, 101);
+    assert_eq!(api.current_user_id().await.unwrap(), 202);
+    api.set_token(None);
+    assert!(api.identity.read().unwrap().profile.get().is_none());
+    assert_eq!(first.token().as_deref(), Some("a"));
+}
+
+#[test]
+fn legacy_api_client_id_is_upgraded() {
+    assert_eq!(
+        normalize_client_id(crate::client_id::LEGACY_CLIENT_ID.into()),
+        crate::client_id::FALLBACK_CLIENT_ID
+    );
+    assert_eq!(normalize_client_id("webcid".into()), "webcid");
+}
+
+#[test]
+fn transient_read_policy() {
+    for n in [400, 401, 403, 404, 429, 500, 502, 503, 504] {
+        let error: anyhow::Error = ApiError {
+            status: n,
+            message: String::new(),
+        }
+        .into();
+        assert_eq!(retry_read(&error), n >= 500);
+    }
+}
+
+#[test]
+fn stream_diagnostic_restarts_at_size_limit() {
+    let path = std::env::temp_dir().join(format!("sc-diag-{}.log", std::process::id()));
+    std::fs::write(&path, vec![0; 512 * 1024 - 2]).unwrap();
+    ApiClient::append_diagnostic(&path, "a\n");
+    assert_eq!(path.metadata().unwrap().len(), 512 * 1024);
+    ApiClient::append_diagnostic(&path, "b\n");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "b\n");
+    std::fs::remove_file(path).unwrap();
 }

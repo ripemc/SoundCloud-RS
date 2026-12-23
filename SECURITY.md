@@ -8,10 +8,14 @@ Paths below are relative to the selected data folder. The pointer is stored in %
   SoundCloud access token. DPAPI binds it to the current Windows user.
 - `settings.json` — volume, cache limit, public
   `client_id`. No credentials.
-- `cache\audio` — downloaded MP3 files.
+- `cache\audio` — cached audio for playback, including protected streams.
 - `warp.bin` contains the device token and private key protected by Windows DPAPI. Legacy plaintext files are converted on successful load. If conversion fails the original remains unchanged and may still contain plaintext. An unreadable file blocks automatic re-registration.
 - `dislikes.json` contains track IDs and related recommendations.
 - No telemetry, no crash reporting, no analytics.
+
+## Updates
+
+The player checks GitHub Releases for new versions. Automatic installation is opt-in. The updater verifies the versioned portable EXE against a detached ECDSA P-256 signature using the embedded public key. The signature covers the filename and SHA-256 digest. It does not sign the ZIP or provide Windows Authenticode. Never distribute the private signing key or its backup.
 
 ## Browser OAuth (experimental)
 

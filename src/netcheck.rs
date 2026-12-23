@@ -201,6 +201,8 @@ pub async fn check(api: &ApiClient, bypass: bool, warp_requested: bool) -> NetRe
     });
 
     let client = api.http().clone();
+    // Keep concurrent TLS handshakes bounded during initial library loading.
+    let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
     let mut handles = Vec::with_capacity(TARGETS.len());
     for target in TARGETS {
         let client = client.clone();
@@ -208,7 +210,9 @@ pub async fn check(api: &ApiClient, bypass: bool, warp_requested: bool) -> NetRe
         let host = target.host;
         let url = target.url;
         let purpose = target.purpose;
+        let permits = permits.clone();
         handles.push(tokio::spawn(async move {
+            let _permit = permits.acquire().await.expect("private semaphore");
             probe(client, host, url, purpose, route).await
         }));
     }

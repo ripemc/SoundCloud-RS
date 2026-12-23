@@ -41,19 +41,19 @@ pub struct Collection<T> {
     pub next_href: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct UserVisual {
     #[serde(default)]
     pub visual_url: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct UserVisuals {
     #[serde(default)]
     pub visuals: Vec<UserVisual>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct User {
     #[serde(default, deserialize_with = "de_u64")]
     pub id: u64,
@@ -127,7 +127,7 @@ impl From<&User> for UserLite {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct TranscodingFormat {
     #[serde(default)]
     pub protocol: String,
@@ -135,7 +135,7 @@ pub struct TranscodingFormat {
     pub mime_type: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Transcoding {
     #[serde(default)]
     pub url: String,
@@ -157,24 +157,26 @@ impl Transcoding {
     }
 
     pub fn is_hls_aac(&self) -> bool {
-        self.format.protocol == "hls"
-            && (self.format.mime_type.contains("mp4") || self.format.mime_type.contains("aac"))
+        matches!(
+            self.format.protocol.as_str(),
+            "hls" | "ctr-encrypted-hls" | "cbc-encrypted-hls"
+        ) && (self.format.mime_type.contains("mp4") || self.format.mime_type.contains("aac"))
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Media {
     #[serde(default)]
     pub transcodings: Vec<Transcoding>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PublisherMetadata {
     #[serde(default)]
     pub artist: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Track {
     #[serde(default, deserialize_with = "de_u64")]
     pub id: u64,
@@ -285,7 +287,6 @@ impl Track {
                 .any(|t| t.is_progressive_mp3() || t.is_hls_mp3() || t.is_hls_aac())
         })
     }
-
     pub fn cache_key(&self) -> String {
         let modified: String = self
             .last_modified
@@ -311,10 +312,27 @@ impl Track {
             return Vec::new();
         };
         let list = &media.transcodings;
+        let mut aac: Vec<&Transcoding> = list.iter().filter(|t| t.is_hls_aac()).collect();
+        aac.sort_by_key(|t| {
+            let preset = match t.preset.as_str() {
+                "aac_160k" => 0u8,
+                "aac_96k" => 1,
+                _ => 2,
+            };
+            // Prefer clear HLS, then CENC (ctr) which Windows PlayReady handles
+            // natively; cbcs/FairPlay-only playlists are the last resort.
+            let proto = match t.format.protocol.as_str() {
+                "hls" => 0u8,
+                "ctr-encrypted-hls" => 1,
+                "cbc-encrypted-hls" => 2,
+                _ => 3,
+            };
+            (preset, proto)
+        });
         let mut out: Vec<&Transcoding> = Vec::new();
+        out.extend(aac);
         out.extend(list.iter().filter(|t| t.is_progressive_mp3()));
         out.extend(list.iter().filter(|t| t.is_hls_mp3()));
-        out.extend(list.iter().filter(|t| t.is_hls_aac()));
         out
     }
 }
@@ -327,6 +345,8 @@ pub struct LikeItem {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Playlist {
+    #[serde(default, deserialize_with = "de_opt_u64")]
+    pub likes_count: Option<u64>,
     #[serde(default)]
     pub sharing: Option<String>,
     #[serde(default, deserialize_with = "de_u64")]
@@ -358,6 +378,25 @@ pub struct Playlist {
 }
 
 impl Playlist {
+    pub fn stats(&self) -> String {
+        let mut bits = Vec::new();
+        if let Some(n) = self
+            .track_count
+            .or_else(|| (!self.tracks.is_empty()).then_some(self.tracks.len() as u64))
+        {
+            let unit = match (n % 100, n % 10) {
+                (11..=14, _) => "треков",
+                (_, 1) => "трек",
+                (_, 2..=4) => "трека",
+                _ => "треков",
+            };
+            bits.push(format!("{n} {unit}"));
+        }
+        if let Some(n) = self.likes_count {
+            bits.push(format!("♥ {}", format_count(n)));
+        }
+        bits.join(" · ")
+    }
     pub fn title(&self) -> &str {
         if self.title.is_empty() {
             "Untitled playlist"
@@ -590,4 +629,14 @@ fn release_album_skips_nested_tracks_and_keeps_timestamp() {
         (slim.id, slim.title(), slim.release_timestamp()),
         (full.id, full.title(), full.release_timestamp())
     );
+}
+
+#[test]
+fn playlist_counts() {
+    for (n, word) in [(1, "трек"), (22, "трека"), (111, "треков"), (0, "треков")]
+    {
+        let p: Playlist =
+            serde_json::from_value(serde_json::json!({"track_count":n,"likes_count":3})).unwrap();
+        assert_eq!(p.stats(), format!("{n} {word} · ♥ 3"));
+    }
 }

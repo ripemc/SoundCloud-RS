@@ -122,7 +122,21 @@ pub fn ensure_storage_selected() -> PathBuf {
     }
     let root = prompt_for_root();
     let _ = save_selected_root(&root);
-    AppPaths::with_root(root).data
+    let paths = AppPaths::with_root(root);
+    let mut settings = Settings::load(&paths.settings_file());
+    let prompt = concat!(
+        "Включить автоматические обновления с GitHub?\n\n",
+        "Плеер скачает подписанную версию, дождётся конца трека и продолжит очередь в свёрнутом окне. ",
+        "Если выбрать «Нет», останутся только уведомления."
+    );
+    settings.auto_update = rfd::MessageDialog::new()
+        .set_title("SoundCloud RS · Обновления")
+        .set_description(prompt)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        == rfd::MessageDialogResult::Yes;
+    let _ = settings.save(&paths.settings_file());
+    paths.data
 }
 
 #[derive(Clone, Debug)]
@@ -207,6 +221,11 @@ pub struct Settings {
     #[serde(default = "default_warp_enabled")]
     pub warp: bool,
     pub restart_hotkey: String,
+    pub restart_enabled: bool,
+    pub space_enabled: bool,
+    pub space_hotkey: String,
+    pub auto_update: bool,
+    pub update_warp: bool,
 }
 
 impl Default for Settings {
@@ -222,6 +241,11 @@ impl Default for Settings {
             bypass: true,
             warp: true,
             restart_hotkey: "Ctrl+R".into(),
+            restart_enabled: true,
+            space_enabled: true,
+            space_hotkey: "Space".into(),
+            auto_update: false,
+            update_warp: false,
         }
     }
 }

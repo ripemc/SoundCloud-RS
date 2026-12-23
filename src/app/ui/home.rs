@@ -109,7 +109,7 @@ impl App {
                             self.playlists = Page::default();
                             self.home = HomeState::default();
                             self.images.retry_failed();
-                            self.load_home(true);
+                            self.refresh_home();
                         }
                     });
                 });
@@ -579,7 +579,7 @@ impl App {
                 {
                     if self.error_state(ui, &e, Some("Повторить")) {
                         if self.session.is_some() && self.likes.error.is_some() {
-                            self.load_home(true);
+                            self.refresh_home();
                             return;
                         }
                         match section {

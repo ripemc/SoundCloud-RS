@@ -246,6 +246,7 @@ impl App {
                         .clicked()
                         {
                             self.shuffle = !self.shuffle;
+                            self.reset_prefetch();
                         }
                         if icon_button(
                             ui,
@@ -320,6 +321,7 @@ impl App {
                                 Repeat::All => Repeat::One,
                                 Repeat::One => Repeat::Off,
                             };
+                            self.reset_prefetch();
                         }
                         ui.allocate_ui_with_layout(
                             Vec2::new(time_w, 20.0),

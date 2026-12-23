@@ -48,6 +48,9 @@ impl App {
     pub(super) fn reset_queue_tail(&mut self) {
         self.backend.cancel_tail();
         self.queue_seq.advance();
+        self.prepared = None;
+        self.prefetch_pending = false;
+        self.prefetch_target = None;
     }
 
     pub(super) fn play_collection(&mut self, mut tracks: Vec<Track>, shuffle: bool) {
@@ -113,7 +116,26 @@ impl App {
     }
 
     pub(super) fn start_download(&mut self, track: Track) {
+        self.prefetch_pending = false;
+        self.prefetch_target = None;
         self.player.track = Some(Rc::new(track.clone()));
+        if let Some((id, prepared)) = self.prepared.take() {
+            if id == track.id
+                && prepared
+                    .path
+                    .with_extension("mp3")
+                    .ends_with(track.cache_key())
+                && prepared.path.is_file()
+            {
+                self.player.loading = true;
+                self.player.downloading_id = None;
+                self.player.received = 0;
+                self.player.total = None;
+                self.player.position = 0.0;
+                self.finish_download(&prepared.path, prepared.duration_ms, prepared.protected);
+                return;
+            }
+        }
         self.player.loading = true;
         self.player.downloading_id = Some(track.id);
         self.player.received = 0;
@@ -122,16 +144,23 @@ impl App {
         self.backend.download(track);
     }
 
-    pub(super) fn finish_download(&mut self, path: &PathBuf, duration_ms: u64) {
-        match self
-            .audio
-            .play_file(path, Duration::from_millis(duration_ms.max(1)))
-        {
+    pub(super) fn finish_download(
+        &mut self,
+        path: &PathBuf,
+        duration_ms: u64,
+        protected: Option<crate::playready::ProtectedAudio>,
+    ) {
+        let duration = Duration::from_millis(duration_ms.max(1));
+        let result = match protected {
+            Some(player) => self.audio.play_protected(player, duration),
+            None => self.audio.play_file(path, duration),
+        };
+        match result {
             Ok(()) => {
                 self.player.loading = false;
                 self.player.downloading_id = None;
                 self.player.position = 0.0;
-                self.prefetch_next();
+                self.prefetch_pending = true;
                 self.backend.trim_cache(self.settings.cache_limit_mb);
             }
             Err(e) => {
@@ -142,7 +171,17 @@ impl App {
         }
     }
 
+    pub(super) fn reset_prefetch(&mut self) {
+        if self.prefetch_target.take().is_some() && !self.player.loading {
+            self.backend.cancel_download();
+        }
+        self.prepared = None;
+        self.prefetch_pending = self.audio.is_active();
+    }
+
     pub(super) fn prefetch_next(&mut self) {
+        self.prefetch_pending = false;
+        self.prefetch_target = None;
         if self.repeat == Repeat::One || self.queue.len() < 2 {
             return;
         }
@@ -150,13 +189,31 @@ impl App {
             self.random_other_index()
         } else if self.queue_pos + 1 < self.queue.len() {
             Some(self.queue_pos + 1)
+        } else if self.repeat == Repeat::All {
+            Some(0)
         } else {
             None
         };
         if let Some(i) = next {
-            if self.current_is(self.queue[i].id) {
+            let id = self.queue[i].id;
+            if self.current_is(id) {
                 return;
             }
+            if self
+                .prepared
+                .as_ref()
+                .is_some_and(|(ready, _)| *ready == id)
+            {
+                return;
+            }
+            if self
+                .prepared
+                .as_ref()
+                .is_some_and(|(ready, _)| *ready != id)
+            {
+                self.prepared = None;
+            }
+            self.prefetch_target = Some(id);
             self.backend.download(self.queue[i].clone());
         }
     }
@@ -179,12 +236,27 @@ impl App {
             return;
         }
         if auto && self.repeat == Repeat::One {
+            if self
+                .queue
+                .get(self.queue_pos)
+                .is_some_and(|t| self.current_is(t.id))
+                && self.audio.replay_finished()
+            {
+                self.player.position = 0.0;
+                self.player.seek_drag = None;
+                return;
+            }
             // A drained rodio queue has no source left to seek.
             self.start_current();
             return;
         }
         if self.shuffle {
-            if let Some(i) = self.random_other_index() {
+            let prefetched = self.prepared.as_ref().and_then(|(id, _)| {
+                self.queue
+                    .iter()
+                    .position(|t| t.id == *id && !self.is_disliked(t.id))
+            });
+            if let Some(i) = prefetched.or_else(|| self.random_other_index()) {
                 self.queue_pos = i;
                 self.start_current();
             } else if auto {
@@ -221,6 +293,10 @@ impl App {
 
     fn finish_queue(&mut self) {
         self.player.position = self.audio.duration().as_secs_f64();
+        self.backend.cancel_download();
+        self.prepared = None;
+        self.prefetch_target = None;
+        self.prefetch_pending = false;
         self.audio.release();
     }
 
@@ -285,4 +361,32 @@ impl App {
             self.toast("Не удалось перемотать трек", ToastKind::Error);
         }
     }
+}
+
+impl App {
+    pub(super) fn current_is(&self, id: u64) -> bool {
+        self.player.track.as_ref().is_some_and(|t| t.id == id)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PlaybackGeneration(u64);
+impl PlaybackGeneration {
+    pub(super) fn advance(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(1);
+        self.0
+    }
+    pub(super) fn current(&self, id: u64) -> bool {
+        self.0 == id
+    }
+}
+#[test]
+fn radio_is_invalidated_by_later_playback() {
+    let mut g = PlaybackGeneration::default();
+    let a = g.advance();
+    let b = g.advance();
+    assert!(!g.current(a));
+    assert!(g.current(b));
+    g.advance();
+    assert!(!g.current(b));
 }

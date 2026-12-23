@@ -1,11 +1,21 @@
 use anyhow::{Result, anyhow};
 use url::Url;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Key {
+    pub method: String,
+    pub uri: Option<String>,
+    pub keyformat: Option<String>,
+    pub keyid: Option<String>,
+    pub iv: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub struct Playlist {
     pub segments: Vec<Url>,
     pub init: Option<Url>,
     pub variants: Vec<Url>,
+    pub keys: Vec<Key>,
 }
 
 pub fn parse(text: &str, base: &Url) -> Result<Playlist> {
@@ -31,6 +41,23 @@ pub fn parse(text: &str, base: &Url) -> Result<Playlist> {
                     }
                 }
             }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#EXT-X-KEY:") {
+            let attrs = parse_attrs(rest);
+            let get = |name: &str| {
+                attrs
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v.clone())
+            };
+            out.keys.push(Key {
+                method: get("METHOD").unwrap_or_default(),
+                uri: get("URI"),
+                keyformat: get("KEYFORMAT"),
+                keyid: get("KEYID"),
+                iv: get("IV"),
+            });
             continue;
         }
         if line.starts_with('#') {
@@ -62,6 +89,51 @@ fn attr_uri(line: &str) -> Option<&str> {
     let rest = &rest[start..];
     let end = rest.find('"')?;
     Some(&rest[..end])
+}
+
+fn parse_attrs(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i] == b',' || bytes[i].is_ascii_whitespace()) {
+            i += 1;
+        }
+        let key_start = i;
+        while i < bytes.len() && bytes[i] != b'=' && bytes[i] != b',' {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        let key = text[key_start..i].trim().to_string();
+        i += 1;
+        let value = if i < bytes.len() && bytes[i] == b'"' {
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            let v = text[start..i].to_string();
+            if i < bytes.len() {
+                i += 1;
+            }
+            v
+        } else {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b',' {
+                i += 1;
+            }
+            text[start..i].trim().to_string()
+        };
+        if !key.is_empty() {
+            out.push((key, value));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

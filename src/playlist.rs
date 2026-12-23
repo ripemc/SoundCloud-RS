@@ -163,10 +163,10 @@ pub fn cover_bytes(path: &std::path::Path) -> Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
-        .map_err(|_| anyhow!("Не удалось открыть обложку"))?
+        .map_err(|_| anyhow!("Не удалось открыть изображение"))?
         .take(10 * 1024 * 1024 + 1)
         .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 10 * 1024 * 1024, "Обложка больше 10 МБ");
+    ensure!(bytes.len() <= 10 * 1024 * 1024, "Изображение больше 10 МБ");
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(6000);
@@ -257,4 +257,113 @@ mod tests {
         let img = image::load_from_memory(&bytes).unwrap();
         assert_eq!((img.width(), img.height()), (800, 800));
     }
+}
+
+fn validate_delete(p: &Playlist, id: u64, owner: u64, expected_title: &str) -> Result<()> {
+    ensure!(
+        id != 0 && owner != 0 && p.id == id && p.user.as_ref().is_some_and(|u| u.id == owner),
+        "Удалять можно только свои плейлисты."
+    );
+    ensure!(
+        p.title == expected_title,
+        "Название изменилось. Откройте плейлист заново."
+    );
+    Ok(())
+}
+impl ApiClient {
+    pub(crate) async fn delete_playlist(&self, id: u64, expected_title: &str) -> Result<()> {
+        ensure!(id > 0, "Нет идентификатора плейлиста");
+        let owner = self.me().await?.id;
+        let p: Playlist = self.get_json(&format!("/playlists/{id}"), &[]).await?;
+        validate_delete(&p, id, owner, expected_title)?;
+        let response = self.playlist_request(id, Method::DELETE)?.send().await?;
+        if !response.status().is_success() {
+            return Err(self.api_error(response).await.into());
+        }
+        Ok(())
+    }
+}
+#[test]
+fn delete_requires_matching_owner_title_and_id() {
+    let p = Playlist {
+        id: 2,
+        title: "A".into(),
+        user: Some(crate::model::User {
+            id: 1,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(validate_delete(&p, 2, 1, "A").is_ok());
+    for (id, owner, title) in [
+        (0, 1, "A"),
+        (2, 0, "A"),
+        (3, 1, "A"),
+        (2, 3, "A"),
+        (2, 1, "B"),
+    ] {
+        assert!(validate_delete(&p, id, owner, title).is_err());
+    }
+}
+#[tokio::test]
+#[ignore = "explicit approval required: creates and deletes one temporary private playlist"]
+async fn private_playlist_roundtrip() {
+    let path =
+        std::env::var_os("SC_TEST_PLAYLIST_SESSION").expect("explicit test session required");
+    let session =
+        crate::auth::Session::load(std::path::Path::new(&path)).expect("session unavailable");
+    let api = ApiClient::new(crate::client_id::FALLBACK_CLIENT_ID.into(), false, None).unwrap();
+    api.set_token(Some(session.access_token.clone()));
+    let title = format!("SC-RS test {}", crate::update::nonce().unwrap());
+    let owner = api.current_user_id().await.expect("cannot verify owner");
+    let id = api
+        .write_playlist(Change::New {
+            title: title.clone(),
+            public: false,
+            track: None,
+        })
+        .await
+        .expect("creation failed");
+    println!("Created id={id} marker={title}");
+    let p: Playlist = api
+        .get_json(&format!("/playlists/{id}"), &[])
+        .await
+        .expect("cannot read test playlist");
+    validate_delete(&p, id, owner, &title).unwrap();
+    let private = p.sharing.as_deref() == Some("private");
+    println!("Owner and title confirmed, private={private}");
+    api.delete_playlist(id, &title)
+        .await
+        .expect("delete failed");
+    println!("Delete accepted");
+    for _ in 0..5 {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let missing = api
+            .get_json::<Playlist>(&format!("/playlists/{id}"), &[])
+            .await
+            .err()
+            .is_some_and(|e| crate::api::status_of(&e) == Some(404));
+        let mut next = None;
+        let mut absent = true;
+        for _ in 0..100 {
+            let page = api
+                .my_playlists(next.as_deref())
+                .await
+                .expect("list failed");
+            if page.collection.iter().any(|p| p.id == id) {
+                absent = false;
+                break;
+            }
+            next = page.next_href.filter(|s| !s.is_empty());
+            if next.is_none() {
+                break;
+            }
+        }
+        if missing && absent && next.is_none() {
+            println!("Confirmed HTTP 404 and absent from library");
+            assert!(private);
+            return;
+        }
+    }
+    panic!("Deletion not confirmed")
 }

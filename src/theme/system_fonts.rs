@@ -9,7 +9,7 @@ use std::{
 };
 use windows_sys::Win32::{Foundation::CloseHandle, System::Memory::*};
 
-const FILES: [(&str, u32); 7] = [
+const FILES: [(&str, u32); 9] = [
     ("segoeui.ttf", 0),
     ("arial.ttf", 0),
     ("seguisym.ttf", 0),
@@ -17,6 +17,8 @@ const FILES: [(&str, u32); 7] = [
     ("seguihis.ttf", 0),
     ("cambria.ttc", 1),
     ("times.ttf", 0),
+    ("msgothic.ttc", 0),
+    ("YuGothR.ttc", 0),
 ];
 
 struct FontMap {

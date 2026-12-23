@@ -154,8 +154,11 @@ impl App {
                 let owner = p.user.as_ref().map(User::name).unwrap_or("SoundCloud");
                 (
                     p.title(),
-                    p.track_count
-                        .map_or_else(|| owner.to_owned(), |n| format!("{owner} · {n} тр.")),
+                    [p.stats(), owner.to_owned()]
+                        .into_iter()
+                        .filter(|x| !x.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · "),
                     p.cover_url(),
                     8,
                 )
@@ -223,16 +226,19 @@ impl App {
         );
         ui.painter()
             .galley(r.min + egui::vec2(70., 12.), g, theme::TEXT);
-        let mut sub = format!(
-            "Плейлист · {}",
-            p.user.as_ref().map(User::name).unwrap_or("SoundCloud")
-        );
-        if let Some(n) = p
-            .track_count
-            .or_else(|| (!p.tracks.is_empty()).then_some(p.tracks.len() as u64))
-        {
-            sub.push_str(&format!(" · Треков: {n}"));
-        }
+        let sub = [
+            "Плейлист".to_string(),
+            p.stats(),
+            p.user
+                .as_ref()
+                .map(User::name)
+                .unwrap_or("SoundCloud")
+                .to_string(),
+        ]
+        .into_iter()
+        .filter(|x| !x.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
         let g = elided_galley(
             ui,
             &sub,
