@@ -1381,6 +1381,10 @@ async fn download_playready_hls(
 
     let download_fut = async {
         if cached {
+            let path = dest.to_owned();
+            tokio::task::spawn_blocking(move || fmp4::ensure_read_ahead(&path))
+                .await
+                .context("prepare cached MP4")??;
             return Ok(());
         }
         download_protected_fmp4(api, track.id, &init_bytes, segments, dest, tx).await
@@ -1440,6 +1444,11 @@ async fn download_protected_fmp4(
             });
         }
         file.flush().await?;
+        drop(file);
+        let path = part.clone();
+        tokio::task::spawn_blocking(move || fmp4::ensure_read_ahead(&path))
+            .await
+            .context("prepare MP4")??;
         if dest.exists() {
             let _ = tokio::fs::remove_file(dest).await;
         }
@@ -1920,6 +1929,16 @@ mod playready_live_tests {
     #[test]
     #[ignore = "network + Windows PlayReady playback; uses a temporary data dir"]
     fn live_playready_coraline_playback() {
+        check_coraline(false);
+    }
+
+    #[test]
+    #[ignore = "network + Windows PlayReady, complete track without seeking"]
+    fn live_playready_coraline_complete() {
+        check_coraline(true);
+    }
+
+    fn check_coraline(complete: bool) {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
             let api =
@@ -1928,8 +1947,10 @@ mod playready_live_tests {
             let src = api.stream_source(&track).await.unwrap();
             assert_eq!(src.protocol, "ctr-encrypted-hls");
             assert!(src.license_token.is_some());
-            let dir =
-                std::env::temp_dir().join(format!("sc_playready_test_{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!(
+                "sc_playready_test_{}_{complete}",
+                std::process::id()
+            ));
             let store = dir.join("playready");
             std::fs::create_dir_all(&dir).unwrap();
             let (tx, _rx) = crossbeam_channel::unbounded();
@@ -1966,6 +1987,28 @@ mod playready_live_tests {
                 "unexpected protected duration {:?}",
                 engine.duration()
             );
+
+            if complete {
+                let started = std::time::Instant::now();
+                let mut last = engine.position();
+                while !engine.is_finished() && started.elapsed() < Duration::from_secs(125) {
+                    if let Some(err) = engine.take_error() {
+                        panic!("PlayReady playback error: {err}");
+                    }
+                    last = last.max(engine.position());
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                let ended = engine.is_finished();
+                let duration = engine.duration();
+                engine.stop();
+                let _ = std::fs::remove_dir_all(&dir);
+                println!("Completed={ended} last={last:?} duration={duration:?}");
+                assert!(
+                    ended && last + Duration::from_secs(1) >= duration,
+                    "Early or missing end event: {last:?}/{duration:?}"
+                );
+                return;
+            }
 
             engine.pause();
             tokio::time::sleep(Duration::from_millis(150)).await;

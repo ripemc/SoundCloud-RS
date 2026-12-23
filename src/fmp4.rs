@@ -106,3 +106,52 @@ pub fn playready_pssh(init: &[u8]) -> Option<Vec<u8>> {
     }
     None
 }
+
+// Media Foundation can signal EOS at the start of the final fragment of a
+// locally concatenated AAC fMP4. Leave read-ahead space in an ISO BMFF free
+// box. No sample data, timing, protection metadata or existing offsets change.
+const READ_AHEAD: u32 = 256 * 1024;
+
+pub fn ensure_read_ahead(path: &std::path::Path) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let len = file.metadata()?.len();
+    let mut header = *b"\0\0\0\0free";
+    header[..4].copy_from_slice(&READ_AHEAD.to_be_bytes());
+    if len >= u64::from(READ_AHEAD) {
+        file.seek(SeekFrom::End(-i64::from(READ_AHEAD)))?;
+        let mut existing = [0; 8];
+        file.read_exact(&mut existing)?;
+        if existing == header {
+            return Ok(());
+        }
+    }
+    file.seek(SeekFrom::End(0))?;
+    // Extend first: even if interrupted, zero-filled trailing space is safe.
+    file.set_len(len + u64::from(READ_AHEAD))?;
+    if let Err(e) = file.write_all(&header) {
+        let _ = file.set_len(len);
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[test]
+fn read_ahead_is_idempotent_and_preserves_original_bytes() {
+    let path = std::env::temp_dir().join(format!("sc-read-ahead-{}.mp4", std::process::id()));
+    let data = b"\0\0\0\x0cmdatdata";
+    std::fs::write(&path, data).unwrap();
+    ensure_read_ahead(&path).unwrap();
+    ensure_read_ahead(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(bytes.starts_with(data));
+    let entries = boxes(&bytes, 0, bytes.len());
+    assert_eq!(entries.len(), 2);
+    assert!(entries[1].is("free"));
+    assert_eq!(entries[1].end, data.len() + READ_AHEAD as usize);
+    assert_eq!(entries[1].end, bytes.len());
+}
