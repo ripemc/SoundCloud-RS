@@ -211,6 +211,7 @@ fn default_warp_enabled() -> bool {
 pub struct Settings {
     pub top_height: f32,
     pub player_height: f32,
+    pub background_fps: u8,
     pub comments_left: bool,
     pub comment_interval_ms: u32,
     pub show_player_button: bool,
@@ -236,6 +237,7 @@ impl Default for Settings {
         Self {
             top_height: 64.,
             player_height: 96.,
+            background_fps: 5,
             comments_left: false,
             comment_interval_ms: 3000,
             show_player_button: false,
@@ -263,6 +265,7 @@ impl Settings {
         };
         let mut s: Self = serde_json::from_slice(&bytes).unwrap_or_default();
         s.top_height = s.top_height.clamp(56., 180.);
+        s.background_fps = s.background_fps.clamp(1, 30);
         s.comment_interval_ms = s.comment_interval_ms.min(10000);
         s.player_height = s.player_height.clamp(80., 240.);
         s.volume = s
@@ -503,9 +506,12 @@ fn panel_sizes_round_trip() {
 fn old_settings_keep_player_defaults() {
     let mut s: Settings = serde_json::from_str("{}").unwrap();
     assert!(!s.comments_left && !s.show_player_button && s.comment_interval_ms == 3000);
+    assert_eq!(s.background_fps, 5);
+    s.background_fps = 17;
     s.comments_left = true;
     s.show_player_button = true;
     s.comment_interval_ms = 0;
     let copy: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+    assert_eq!(copy.background_fps, 17);
     assert!(copy.comments_left && copy.show_player_button && copy.comment_interval_ms == 0);
 }

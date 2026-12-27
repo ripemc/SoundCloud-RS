@@ -8,43 +8,41 @@ pub(crate) const BACKGROUND_DELAY: Duration = Duration::from_secs(10);
 pub(super) fn frame_delay(
     busy: bool,
     playing: bool,
-    minimized: bool,
+    background: bool,
     remaining: Duration,
+    interval: Duration,
 ) -> Option<Duration> {
-    if busy && !minimized {
-        return Some(Duration::from_millis(120));
+    if !busy && !playing {
+        return None;
     }
-    if !playing {
-        return busy.then_some(Duration::from_secs(1));
-    }
-    // Stay responsive at the end of a track even if the window is minimized.
-    let ms = if remaining <= Duration::from_secs(1) {
-        60
-    } else if minimized {
-        1000
+    let tick = if background {
+        interval
     } else {
-        120
+        Duration::from_millis(120)
     };
-    Some(Duration::from_millis(ms))
+    Some(if playing && remaining <= Duration::from_secs(1) {
+        tick.min(Duration::from_millis(60))
+    } else {
+        tick
+    })
 }
 #[test]
 fn background_playback_slows_only_away_from_transition() {
     let far = Duration::from_secs(30);
-    assert_eq!(frame_delay(false, false, false, far), None);
+    let tick = Duration::from_millis(200);
+    assert_eq!(frame_delay(false, false, true, far, tick), None);
     assert_eq!(
-        frame_delay(false, true, false, far),
+        frame_delay(false, true, false, far, tick),
         Some(Duration::from_millis(120))
     );
+    assert_eq!(frame_delay(false, true, true, far, tick), Some(tick));
     assert_eq!(
-        frame_delay(false, true, true, far),
-        Some(Duration::from_secs(1))
-    );
-    assert_eq!(
-        frame_delay(false, true, true, Duration::ZERO),
+        frame_delay(false, true, true, Duration::ZERO, tick),
         Some(Duration::from_millis(60))
     );
+    assert_eq!(frame_delay(true, false, true, far, tick), Some(tick));
     assert_eq!(
-        frame_delay(true, false, true, far),
+        frame_delay(false, true, true, far, Duration::from_secs(1)),
         Some(Duration::from_secs(1))
     );
 }

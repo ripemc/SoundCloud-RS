@@ -547,7 +547,7 @@ impl App {
                             .id_salt(("home-list", section as u8))
                             .max_rect(viewport.translate(egui::vec2(shift, 0.))),
                     );
-                    list.set_clip_rect(ui.clip_rect().intersect(viewport));
+                    list.set_clip_rect(list_clip(ui.clip_rect(), viewport));
                     list.multiply_opacity(opacity);
                     if section != target {
                         list.disable();
@@ -928,4 +928,21 @@ fn page_turn_reverses_across_wrap() {
     assert!(page_turn(0.1, 4, 0, 1.).1 < 0.);
     assert!(page_turn(0.2, 0, 4, -1.).1 < 0.);
     assert_eq!(page_turn(0.45, 0, 4, -1.), (4, 0., 1.));
+}
+
+// ScrollArea translates the content origin. Only the horizontal slide needs
+// clipping to the column. Its layout height is not the scrollable extent.
+fn list_clip(visible: Rect, column: Rect) -> Rect {
+    visible.intersect(Rect::from_min_max(
+        column.min,
+        egui::pos2(column.right(), visible.bottom()),
+    ))
+}
+#[test]
+fn scrolled_home_list_keeps_lower_rows_visible() {
+    let visible = Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(920., 480.));
+    let column = Rect::from_min_max(egui::pos2(20., -220.), egui::pos2(580., 30.));
+    let clip = list_clip(visible, column);
+    assert!(clip.contains(egui::pos2(200., 450.)));
+    assert!(!clip.contains(egui::pos2(620., 450.)));
 }

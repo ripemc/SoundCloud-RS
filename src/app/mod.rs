@@ -276,12 +276,20 @@ impl App {
             playing,
             hidden || !ctx.input(|i| i.focused),
             remaining,
+            if hidden {
+                Duration::from_secs(1)
+            } else {
+                self.background_interval()
+            },
         ) {
             ctx.request_repaint_after(d);
         }
         self.deadlines(ctx);
     }
 
+    pub(crate) fn background_interval(&self) -> Duration {
+        Duration::from_secs_f64(1. / f64::from(self.settings.background_fps.clamp(1, 30)))
+    }
     pub fn background_images(&mut self) -> impl Iterator<Item = egui::TextureId> + '_ {
         self.now.release_art();
         self.images

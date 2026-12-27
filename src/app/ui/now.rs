@@ -14,9 +14,40 @@ struct Comment {
 }
 #[derive(Deserialize)]
 struct Author {
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    avatar_url: Option<String>,
     username: String,
 }
 impl Comment {
+    fn profile(&self) -> Option<User> {
+        let a = self.user.as_ref().filter(|a| a.id != 0)?;
+        Some(User {
+            id: a.id,
+            username: a.username.clone(),
+            avatar_url: a.avatar_url.clone(),
+            ..Default::default()
+        })
+    }
+    fn author_link(&self, ui: &mut Ui, open: &mut Option<User>) {
+        let name = RichText::new(theme::display_text(self.author())).font(theme::semibold(14.));
+        if self.user.as_ref().is_some_and(|a| a.id != 0) {
+            if ui
+                .add(
+                    egui::Label::new(name.color(theme::ACCENT))
+                        .truncate()
+                        .sense(Sense::click()),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                *open = self.profile();
+            }
+        } else {
+            ui.label(name);
+        }
+    }
     fn author(&self) -> &str {
         self.user.as_ref().map_or("SoundCloud", |u| &u.username)
     }
@@ -122,6 +153,25 @@ impl Drop for Now {
     }
 }
 impl Now {
+    fn switch_track(&mut self, id: u64) {
+        if self.id == id {
+            return;
+        }
+        let open = self.open && id != 0;
+        let mut next = Self::default();
+        next.id = id;
+        next.open = open;
+        next.show = self.show;
+        next.order = self.order;
+        next.zoom = self.zoom.take();
+        next.tint = self.tint.take();
+        next.switched = open.then(Instant::now);
+        *self = next;
+    }
+    fn shown_comment(&self) -> Option<&Comment> {
+        let id = self.caption.shown?;
+        self.rows.iter().find(|c| c.id == id)
+    }
     pub(in crate::app) fn release_art(&mut self) {
         self.art = None;
     }
@@ -201,19 +251,7 @@ impl App {
     }
     pub(in crate::app) fn sync_now(&mut self, ctx: &egui::Context) {
         let id = self.player.track.as_ref().map_or(0, |t| t.id);
-        if self.now.id != id {
-            let open = self.now.open && id != 0;
-            let zoom = self.now.zoom.take();
-            let tint = self.now.tint.take();
-            self.now = Now::default();
-            self.now.tint = tint;
-            if open {
-                self.now.switched = Some(Instant::now());
-            }
-            self.now.zoom = zoom;
-            self.now.open = open;
-            self.now.id = id;
-        }
+        self.now.switch_track(id);
         if id == 0 {
             return;
         }
@@ -334,11 +372,10 @@ impl App {
     pub(super) fn draw_caption(&mut self, ui: &mut Ui, row: Rect) {
         let ms = (self.player.position * 1000.) as u64;
         let candidate = self.now.current(ms).map(|c| c.id);
-        let id = self
-            .now
+        self.now
             .caption
             .select(ms, candidate, self.settings.comment_interval_ms);
-        let comment = id.and_then(|id| self.now.rows.iter().find(|c| c.id == id));
+        let comment = self.now.shown_comment();
         let hit = ui
             .interact(row, Id::unique("now-caption"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -369,11 +406,17 @@ impl App {
         job.wrap.max_rows = 2;
         job.wrap.overflow_character = Some('…');
         let g = ui.fonts_mut(|f| f.layout_job(job));
-        p.with_clip_rect(row.intersect(ui.clip_rect())).galley(
-            row.left_center() + egui::vec2(11., -g.size().y * 0.5),
-            g,
-            theme::TEXT,
-        );
+        let origin = row.left_center() + egui::vec2(11., -g.size().y * 0.5);
+        let over_name = comment.is_some_and(|c| {
+            c.user.as_ref().is_some_and(|a| a.id != 0)
+                && ui.input(|i| i.pointer.hover_pos()).is_some_and(|pos| {
+                    Rect::from_min_size(origin, g.size()).contains(pos)
+                        && g.cursor_from_pos(pos - origin).index.0
+                            < theme::display_text(c.author()).chars().count()
+                })
+        });
+        p.with_clip_rect(row.intersect(ui.clip_rect()))
+            .galley(origin, g, theme::TEXT);
         p.text(
             row.right_center() - egui::vec2(13., 0.),
             Align2::CENTER_CENTER,
@@ -381,14 +424,22 @@ impl App {
             FontId::proportional(14.),
             theme::ACCENT,
         );
-        if hit.clicked() {
-            self.now.show = true;
-        }
-        if comment.is_some() {
-            hit.on_hover_text(label);
+        if over_name {
+            if hit.clicked()
+                && let Some(user) = comment.and_then(Comment::profile)
+            {
+                self.navigate(Route::User(user));
+            }
+            hit.on_hover_text("Открыть профиль");
+        } else {
+            let clicked = hit.clicked();
+            if comment.is_some() {
+                hit.on_hover_text(label);
+            }
+            self.now.show |= clicked;
         }
     }
-    pub(super) fn now_panel(&mut self, ui: &mut Ui) -> bool {
+    pub(super) fn now_reveal(&mut self, ui: &Ui) -> f32 {
         if self.now.open
             && ui.input(|i| i.key_pressed(egui::Key::Escape))
             && !self.now.show
@@ -401,20 +452,23 @@ impl App {
         let reveal = ui
             .ctx()
             .animate_bool_with_time(Id::unique("now-panel"), self.now.open, 0.36);
-        let Some(track) = self.player.track.clone() else {
-            return false;
-        };
-        let r = ui.max_rect();
-        if reveal <= 0. {
-            if self.now.zoom.is_none() {
-                self.now.art = None;
-            }
-            return false;
+        if reveal <= 0. && self.now.zoom.is_none() {
+            self.now.art = None;
         }
-        let mut panel = r;
-
-        panel = panel.translate(egui::vec2(0., (1. - reveal).powi(2) * panel.height()));
-        ui.multiply_opacity(reveal);
+        if self.player.track.is_some() {
+            reveal
+        } else {
+            0.
+        }
+    }
+    pub(super) fn now_panel(&mut self, ui: &mut Ui, reveal: f32) {
+        let Some(track) = self.player.track.clone() else {
+            return;
+        };
+        let panel = player_view::slide_panel(ui.max_rect(), reveal);
+        let mut layer = ui.new_child(egui::UiBuilder::new().id_salt("now-layer").max_rect(panel));
+        layer.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+        let ui = &mut layer;
         let pos = self.player.seek_drag.unwrap_or(self.player.position) as f32
             / track.duration().as_secs_f32().max(1.);
         let wave = &self.now.wave;
@@ -478,13 +532,9 @@ impl App {
                 p.rect_filled(rect, 6., tint.gamma_multiply(0.32));
             }
         }
-        let side = (panel.height() - 116.).clamp(90., 410.);
         let offset = (1. - enter).powi(3);
-        let center = panel.center() + egui::vec2(offset * 36., -37.);
-        let cover = Rect::from_center_size(
-            center,
-            Vec2::splat(side * (0.976 + 0.024 * pulse - 0.055 * offset)),
-        );
+        let layout = player_view::Layout::new(panel);
+        let cover = layout.artwork(pulse, offset);
         let mut content = ui.new_child(egui::UiBuilder::new().max_rect(panel));
         content.multiply_opacity(1. - offset);
         let ui = &mut content;
@@ -509,20 +559,9 @@ impl App {
         {
             self.now.zoom = url;
         }
-        for (text, size, y, color) in [
-            (track.title(), 23., 30., theme::TEXT),
-            (track.artist(), 16., 60., theme::MUTED),
-        ] {
-            let g = elided_galley(ui, text, theme::bold(size), color, panel.width() - 54.);
-            p.galley(
-                egui::pos2(
-                    center.x - g.size().x / 2.,
-                    center.y + side * 0.5 + y - g.size().y / 2.,
-                ),
-                g,
-                color,
-            );
-        }
+        layout.metadata(ui, track.title(), track.artist(), offset);
+        let ui = &mut layer;
+        let p = ui.painter().clone();
         let close =
             Rect::from_center_size(panel.right_top() + egui::vec2(-30., 30.), Vec2::splat(38.));
         p.text(
@@ -539,7 +578,6 @@ impl App {
         {
             self.now.open = false;
         }
-        true
     }
 }
 
@@ -574,6 +612,7 @@ impl App {
         let mut close = false;
         let mut seek = None;
         let mut more = false;
+        let mut profile = None;
         let modal = egui::Modal::new(Id::unique("timed-comments"))
             .frame(theme::card().inner_margin(20).corner_radius(18))
             .show(ctx, |ui| {
@@ -621,9 +660,41 @@ impl App {
                     }
                 });
                 ui.add_space(10.);
+                if let Some(c) = self.now.shown_comment() {
+                    Frame::NONE
+                        .fill(theme::SURFACE_2)
+                        .corner_radius(12)
+                        .inner_margin(10)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.colored_label(theme::MUTED, "Сейчас");
+                                if let Some(ms) = c.timestamp {
+                                    ui.colored_label(
+                                        theme::ACCENT,
+                                        format_duration(Duration::from_millis(ms)),
+                                    );
+                                }
+                                c.author_link(ui, &mut profile);
+                            });
+                            let mut body = egui::text::LayoutJob::simple(
+                                theme::display_text(&c.body),
+                                theme::semibold(14.),
+                                theme::TEXT,
+                                ui.available_width(),
+                            );
+                            body.wrap.max_rows = 2;
+                            body.wrap.overflow_character = Some('…');
+                            ui.label(body).on_hover_text(&c.body);
+                        });
+                    ui.add_space(10.);
+                }
                 ScrollArea::vertical()
                     .id_salt(("comments", self.now.id, self.now.order as u8))
-                    .max_height(ctx.content_rect().height() * 0.55)
+                    .max_height(
+                        (ctx.content_rect().height() * 0.55)
+                            .min((ctx.content_rect().height() - 270.).max(80.)),
+                    )
                     .show(ui, |ui| {
                         for &i in &self.now.indices {
                             let c = &self.now.rows[i];
@@ -640,10 +711,7 @@ impl App {
                                 {
                                     seek = Some(ms);
                                 }
-                                ui.label(
-                                    RichText::new(theme::display_text(c.author()))
-                                        .font(theme::semibold(14.)),
-                                );
+                                c.author_link(ui, &mut profile);
                                 ui.colored_label(
                                     theme::MUTED,
                                     c.created_at.get(..10).unwrap_or_default(),
@@ -678,6 +746,10 @@ impl App {
         }
         if let Some(ms) = seek {
             self.seek_to(Duration::from_millis(ms).as_secs_f64());
+            close = true;
+        }
+        if let Some(user) = profile {
+            self.navigate(Route::User(user));
             close = true;
         }
         if close || modal.should_close() {
@@ -798,4 +870,27 @@ fn captions_follow_playback_and_seek() {
     assert_eq!(c.select(3101, Some(5), 0), Some(5));
     assert_eq!(c.select(200, Some(1), 3000), Some(1));
     assert_eq!(c.select(60000, None, 3000), None);
+}
+
+#[test]
+fn comment_window_tracks_song_without_stale_caption() {
+    let mut now = Now::default();
+    now.switch_track(1);
+    now.show = true;
+    now.order = Order::Early;
+    now.rows.push(
+        serde_json::from_str(
+            r#"{"id":42,"created_at":"2026","body":"ok","user":{"id":7,"username":"artist"}}"#,
+        )
+        .unwrap(),
+    );
+    now.caption.select(20, Some(42), 3000);
+    assert_eq!(now.shown_comment().unwrap().profile().unwrap().id, 7);
+    now.switch_track(2);
+    assert!(
+        now.show
+            && now.order == Order::Early
+            && now.rows.is_empty()
+            && now.shown_comment().is_none()
+    );
 }

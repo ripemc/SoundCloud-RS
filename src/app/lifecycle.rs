@@ -2,12 +2,10 @@
 use super::*;
 
 impl App {
-    pub fn new(cc: &impl raw_window_handle::HasWindowHandle, ctx: &egui::Context) -> Self {
-        #[cfg(feature = "playback-bench")]
-        crate::bench::sample("renderer");
+    // Build state separately from window integration and remote startup requests.
+    fn initial_state(ctx: &egui::Context, paths: AppPaths) -> Self {
         theme::install(ctx);
 
-        let paths = AppPaths::discover();
         let mut settings = Settings::load(&paths.settings_file());
         let fresh = crate::auth::now_unix() - settings.client_id_at < 7 * 24 * 3600;
         let stored_client_id = settings
@@ -39,7 +37,7 @@ impl App {
         api.configure_fast_like(&paths.fast_like_file());
         let dislikes = DislikeStore::load(&paths.dislikes_file());
 
-        let mut app = Self {
+        Self {
             paths,
             settings,
             api,
@@ -117,8 +115,12 @@ impl App {
             synced_playing: false,
             synced_track: None,
             synced_pos_ms: 0,
-        };
-
+        }
+    }
+    pub fn new(cc: &impl raw_window_handle::HasWindowHandle, ctx: &egui::Context) -> Self {
+        #[cfg(feature = "playback-bench")]
+        crate::bench::sample("renderer");
+        let mut app = Self::initial_state(ctx, AppPaths::discover());
         #[cfg(feature = "playback-bench")]
         crate::bench::sample("backend");
         #[cfg(feature = "playback-bench")]
@@ -209,4 +211,109 @@ impl Drop for App {
             s.zeroize();
         }
     }
+}
+
+#[test]
+fn home_scroll_and_player_overlay_preserve_visible_tracks() {
+    let root = std::env::temp_dir().join(format!(
+        "sc-ui-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let paths = AppPaths::with_root(root.clone());
+    Settings {
+        warp: false,
+        bypass: false,
+        ..Settings::default()
+    }
+    .save(&paths.settings_file())
+    .unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::initial_state(&ctx, paths);
+    let tracks = |base: u64| {
+        Rc::new(
+            (1..=18)
+                .map(|id| Track {
+                    id: id + base,
+                    title: format!("Row{}", id + base),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    app.for_you.items = tracks(0);
+    app.recs.items = tracks(100);
+    app.player.track = Some(Rc::new(Track {
+        id: 201,
+        title: "Overlay".into(),
+        ..Default::default()
+    }));
+    let mut frame = |section, open, scroll: f32| {
+        app.home.section = section;
+        app.now.open = open;
+        let mut events = vec![egui::Event::PointerMoved(egui::pos2(230., 330.))];
+        if scroll != 0. {
+            events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                delta: egui::vec2(0., scroll),
+                modifiers: Default::default(),
+            });
+        }
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 480.),
+                )),
+                events,
+                predicted_dt: 1. / 30.,
+                ..Default::default()
+            },
+            |ui| app.draw_content(ui),
+        );
+        out.shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) if s.clip_rect.contains(t.pos) => {
+                    Some(t.galley.text().to_owned())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    use HomeSection::*;
+    frame(ForYou, false, 0.);
+    for _ in 0..15 {
+        frame(ForYou, false, -48.);
+    }
+    for _ in 0..15 {
+        frame(ForYou, false, 0.);
+    }
+    let bottom = frame(ForYou, false, 0.);
+    assert!(bottom.iter().any(|t| t == "Row18"), "{bottom:?}");
+    let other = frame(Recommendations, false, 0.);
+    assert!(other.iter().any(|t| t == "Row110"), "{other:?}");
+    let opening = frame(Recommendations, true, 0.);
+    assert!(opening.iter().any(|t| t == "Row110"));
+    for _ in 0..20 {
+        frame(Recommendations, true, 0.);
+    }
+    let open = frame(Recommendations, true, 0.);
+    assert!(
+        open.iter().any(|t| t == "Overlay") && !open.iter().any(|t| t == "Row110"),
+        "{open:?}"
+    );
+    for _ in 0..20 {
+        frame(Recommendations, false, 0.);
+    }
+    let restored = frame(Recommendations, false, 0.);
+    assert!(restored.iter().any(|t| t == "Row110"), "{restored:?}");
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
 }

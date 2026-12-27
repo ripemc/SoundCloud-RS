@@ -176,7 +176,12 @@ impl Host {
         };
         // Keep audio, media keys and end-of-track logic responsive even when
         // the expensive UI pass is deferred until the next background tick.
-        let next = background_deadline(self.last_draw, started, background);
+        let next = background_deadline(
+            self.last_draw,
+            started,
+            background,
+            p.app.background_interval(),
+        );
         let (platform, commands) = if hidden || next.is_some() {
             if !hidden {
                 self.deadline = next;
@@ -376,23 +381,28 @@ fn unfocused_pointer_activity_requires_ui() {
     assert!(!pointer_activity(&egui::Event::WindowFocused(false)));
 }
 
-fn background_deadline(last: Option<Instant>, now: Instant, background: bool) -> Option<Instant> {
-    let next = last? + std::time::Duration::from_secs(1);
+fn background_deadline(
+    last: Option<Instant>,
+    now: Instant,
+    background: bool,
+    interval: std::time::Duration,
+) -> Option<Instant> {
+    let next = last? + interval;
     (background && now < next).then_some(next)
 }
 
 #[test]
-fn background_only_defers_draws_within_one_second() {
+fn background_only_defers_draws_before_selected_deadline() {
     use std::time::Duration;
     let t = Instant::now();
-    assert_eq!(background_deadline(None, t, true), None);
-    assert_eq!(background_deadline(Some(t), t, false), None);
-    assert_eq!(
-        background_deadline(Some(t), t + Duration::from_millis(999), true),
-        Some(t + Duration::from_secs(1))
-    );
-    assert_eq!(
-        background_deadline(Some(t), t + Duration::from_secs(1), true),
-        None
-    );
+    for ms in [33, 200, 1000] {
+        let d = Duration::from_millis(ms);
+        assert_eq!(background_deadline(None, t, true, d), None);
+        assert_eq!(background_deadline(Some(t), t, false, d), None);
+        assert_eq!(
+            background_deadline(Some(t), t + d - Duration::from_millis(1), true, d),
+            Some(t + d)
+        );
+        assert_eq!(background_deadline(Some(t), t + d, true, d), None);
+    }
 }

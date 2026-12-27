@@ -4,6 +4,7 @@ pub(super) mod editor;
 mod home;
 pub(super) mod now;
 mod player;
+mod player_view;
 mod playlists;
 pub(super) mod profile;
 mod queue;
@@ -648,25 +649,36 @@ impl App {
                 if self.panel_draft.is_some() {
                     ui.disable();
                 }
-                if self.now_panel(ui) {
-                    return;
+                let reveal = self.now_reveal(ui);
+                // Keep the original route underneath during both directions of the slide.
+                if reveal < 1. {
+                    let mut page = ui.new_child(
+                        egui::UiBuilder::new().max_rect(ui.max_rect().intersect(ui.clip_rect())),
+                    );
+                    if reveal > 0. || self.now.open {
+                        let opacity = page.opacity();
+                        page.disable();
+                        page.set_opacity(opacity);
+                    }
+                    let ui = &mut page;
+                    showcase::fade(ui, self.route_changed);
+                    match self.route.clone() {
+                        Route::Home => self.draw_home(ui),
+                        Route::HomeSection(section) => self.draw_home_section(ui, section),
+                        Route::Search => self.draw_search(ui),
+                        Route::Likes => self.draw_likes(ui),
+                        Route::Playlists => self.draw_playlists(ui),
+                        Route::Playlist(id) => self.draw_playlist(ui, id),
+                        Route::User(user) => self.draw_user(ui, user),
+                        Route::ArtistTracks(user, popular) => {
+                            self.draw_artist_list(ui, user, popular)
+                        }
+                        Route::MyTracks => self.draw_my_tracks(ui),
+                        Route::Track(id) => self.draw_track_detail(ui, id),
+                    }
                 }
-                let mut page = ui.new_child(
-                    egui::UiBuilder::new().max_rect(ui.max_rect().intersect(ui.clip_rect())),
-                );
-                let ui = &mut page;
-                showcase::fade(ui, self.route_changed);
-                match self.route.clone() {
-                    Route::Home => self.draw_home(ui),
-                    Route::HomeSection(section) => self.draw_home_section(ui, section),
-                    Route::Search => self.draw_search(ui),
-                    Route::Likes => self.draw_likes(ui),
-                    Route::Playlists => self.draw_playlists(ui),
-                    Route::Playlist(id) => self.draw_playlist(ui, id),
-                    Route::User(user) => self.draw_user(ui, user),
-                    Route::ArtistTracks(user, popular) => self.draw_artist_list(ui, user, popular),
-                    Route::MyTracks => self.draw_my_tracks(ui),
-                    Route::Track(id) => self.draw_track_detail(ui, id),
+                if reveal > 0. {
+                    self.now_panel(ui, reveal);
                 }
             });
     }

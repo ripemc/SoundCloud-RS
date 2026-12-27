@@ -300,6 +300,26 @@ impl App {
                 "Перенести блок влево от кнопок воспроизведения",
             )
             .toggle(ui, &mut self.settings.comments_left);
+            let detail = format!(
+                "{} FPS при потере фокуса · свёрнутое окно не отрисовывается",
+                self.settings.background_fps
+            );
+            Row::new(
+                Icon::Glyph(icons::WAVE_SINE),
+                "Частота кадров в фоне",
+                &detail,
+            )
+            .slider(ui, |ui| {
+                ui.spacing_mut().slider_width = ui.available_width();
+                ui.visuals_mut().selection.bg_fill = theme::ACCENT;
+                self.settings_dirty |= ui
+                    .add(
+                        egui::Slider::new(&mut self.settings.background_fps, 1..=30)
+                            .show_value(false)
+                            .trailing_fill(true),
+                    )
+                    .changed();
+            });
             let mut seconds = self.settings.comment_interval_ms as f32 / 1000.;
             let hint = if seconds == 0. {
                 "Сразу при достижении отметки".to_owned()
