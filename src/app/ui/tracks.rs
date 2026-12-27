@@ -79,8 +79,22 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width((ui.available_width() - 12.0).max(300.0));
                 ui.horizontal(|ui| {
-                    let (cover, _) = ui.allocate_exact_size(Vec2::splat(176.0), Sense::hover());
-                    self.draw_cover_at(ui, cover, track.cover_url(), 16);
+                    let artwork = track.cover_url();
+                    let sense = if artwork.is_some() {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    };
+                    let (cover, response) = ui.allocate_exact_size(Vec2::splat(176.0), sense);
+                    self.draw_cover_at(ui, cover, artwork, 16);
+                    if let Some(url) = artwork
+                        && response
+                            .on_hover_cursor(egui::CursorIcon::ZoomIn)
+                            .on_hover_text("Увеличить обложку")
+                            .clicked()
+                    {
+                        self.now.zoom = Some(upgrade_art_url(url));
+                    }
                     ui.add_space(18.0);
                     ui.vertical(|ui| {
                         ui.add(

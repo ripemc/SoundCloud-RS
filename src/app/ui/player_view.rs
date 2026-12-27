@@ -1,10 +1,16 @@
 //! Presentation only. Keep layout and typography independent of transport and decoding.
 use super::*;
 
-pub(super) fn slide_panel(view: Rect, t: f32) -> Rect {
+// The final inset belongs to the card position, not the moving layer's clip.
+pub(super) fn slide_bounds(view: Rect, parent_clip: Rect, bar_top: f32, t: f32) -> (Rect, Rect) {
+    let mut clip = view.intersect(parent_clip);
+    clip.max.y = bar_top;
+    (slide_panel(view, bar_top, t), clip)
+}
+fn slide_panel(view: Rect, bar_top: f32, t: f32) -> Rect {
     let t = t.clamp(0., 1.);
     let eased = t * t * (3. - 2. * t);
-    view.translate(egui::vec2(0., view.height() * (1. - eased)))
+    view.translate(egui::vec2(0., (bar_top - view.top()) * (1. - eased)))
 }
 
 pub(super) struct Layout {
@@ -64,12 +70,26 @@ impl Layout {
 fn overlay_stays_over_page_and_metadata_clears_cover() {
     for size in [[540., 210.], [760., 440.], [1450., 820.]] {
         let view = Rect::from_min_size(egui::pos2(50., 110.), size.into());
-        assert_eq!(slide_panel(view, 0.).top(), view.bottom());
-        assert_eq!(slide_panel(view, 0.5).top(), view.center().y);
-        assert_eq!(slide_panel(view, 1.), view);
+        assert_eq!(slide_panel(view, view.bottom(), 0.).top(), view.bottom());
+        assert_eq!(slide_panel(view, view.bottom(), 0.5).top(), view.center().y);
+        assert_eq!(slide_panel(view, view.bottom(), 1.), view);
         let layout = Layout::new(view);
         assert!(layout.art.center().x < view.center().x);
         assert!(layout.artwork(1., 0.).expand(12.).right() < layout.text.left());
         assert!(layout.text.right() <= view.right() && layout.text.width() > 160.);
     }
+}
+
+#[test]
+fn card_crosses_bottom_margin_only_during_reveal() {
+    let view = Rect::from_min_max(egui::pos2(28., 16.), egui::pos2(1120., 559.));
+    let edge = 575.;
+    let (closed, _) = slide_bounds(view, view, edge, 0.);
+    assert_eq!(closed.top(), edge);
+    for t in [0.1, 0.5, 0.8] {
+        let (card, clip) = slide_bounds(view, view, edge, t);
+        assert_eq!(card.intersect(clip).bottom(), edge);
+    }
+    let (open, clip) = slide_bounds(view, view, edge, 1.);
+    assert_eq!(open.intersect(clip).bottom(), edge - 16.);
 }

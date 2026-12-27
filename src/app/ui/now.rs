@@ -461,13 +461,14 @@ impl App {
             0.
         }
     }
-    pub(super) fn now_panel(&mut self, ui: &mut Ui, reveal: f32) {
+    pub(super) fn now_panel(&mut self, ui: &mut Ui, reveal: f32, panel_edge: f32) {
         let Some(track) = self.player.track.clone() else {
             return;
         };
-        let panel = player_view::slide_panel(ui.max_rect(), reveal);
+        let (panel, clip) =
+            player_view::slide_bounds(ui.max_rect(), ui.clip_rect(), panel_edge, reveal);
         let mut layer = ui.new_child(egui::UiBuilder::new().id_salt("now-layer").max_rect(panel));
-        layer.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+        layer.set_clip_rect(clip);
         let ui = &mut layer;
         let pos = self.player.seek_drag.unwrap_or(self.player.position) as f32
             / track.duration().as_secs_f32().max(1.);

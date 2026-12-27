@@ -639,6 +639,10 @@ impl App {
     }
 
     pub(super) fn draw_content(&mut self, ui: &mut Ui) {
+        let panel_edge = ui
+            .available_rect_before_wrap()
+            .bottom()
+            .min(ui.clip_rect().bottom());
         egui::CentralPanel::default()
             .frame(
                 Frame::NONE
@@ -678,7 +682,7 @@ impl App {
                     }
                 }
                 if reveal > 0. {
-                    self.now_panel(ui, reveal);
+                    self.now_panel(ui, reveal, panel_edge);
                 }
             });
     }

@@ -213,8 +213,8 @@ impl Drop for App {
     }
 }
 
-#[test]
-fn home_scroll_and_player_overlay_preserve_visible_tracks() {
+#[cfg(test)]
+fn ui_fixture() -> (PathBuf, egui::Context, App) {
     let root = std::env::temp_dir().join(format!(
         "sc-ui-{}-{}",
         std::process::id(),
@@ -233,7 +233,68 @@ fn home_scroll_and_player_overlay_preserve_visible_tracks() {
     .save(&paths.settings_file())
     .unwrap();
     let ctx = egui::Context::default();
-    let mut app = App::initial_state(&ctx, paths);
+    let app = App::initial_state(&ctx, paths);
+    (root, ctx, app)
+}
+
+#[test]
+fn track_art_opens_large_preview_without_starting_playback() {
+    let (root, ctx, mut app) = ui_fixture();
+    app.route = Route::Track(42);
+    let url = "https://example.invalid/art-large.jpg";
+    app.images.insert(
+        &ctx,
+        url.to_string(),
+        egui::ColorImage::filled([8, 8], Color32::WHITE),
+    );
+    for artwork in [None, Some(url)] {
+        app.track_view = Some(TrackView {
+            id: 42,
+            loading: false,
+            error: None,
+            data: Some(Rc::new(Track {
+                id: 42,
+                title: "Example".into(),
+                artwork_url: artwork.map(str::to_owned),
+                ..Default::default()
+            })),
+        });
+        let pos = egui::pos2(105., 95.);
+        for pressed in [None, Some(true), Some(false)] {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.draw_content(ui),
+            );
+        }
+        assert_eq!(
+            app.now.zoom.as_deref(),
+            artwork.map(|_| "https://example.invalid/art-t500x500.jpg")
+        );
+        assert!(app.player.track.is_none());
+    }
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn home_scroll_and_player_overlay_preserve_visible_tracks() {
+    let (root, ctx, mut app) = ui_fixture();
     let tracks = |base: u64| {
         Rc::new(
             (1..=18)
