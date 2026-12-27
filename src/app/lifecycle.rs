@@ -130,8 +130,7 @@ impl App {
         }
         if let Some(session) = &app.session {
             if session.needs_refresh() {
-                app.refreshing = true;
-                app.backend.refresh(session.clone());
+                app.begin_refresh();
             } else {
                 app.backend.me(false);
                 app.ensure_likes();

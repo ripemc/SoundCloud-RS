@@ -858,7 +858,7 @@ impl Backend {
         let api = self.api.clone();
         let tx = self.sink.clone();
         self.rt.spawn(async move {
-            match client_id::discover(api.http()).await {
+            match client_id::discover(&api.http()).await {
                 Ok(id) => {
                     tx.send(AppEvent::ClientIdDiscovered(id));
                 }
@@ -985,7 +985,7 @@ impl Backend {
         let api = self.api.session_snapshot();
         let tx = self.sink.clone();
         let task = self.rt.spawn(async move {
-            match crate::browser_login::login(api.http(), browser).await {
+            match crate::browser_login::login(&api.http(), browser).await {
                 Ok(session) => finish_login(&api, &tx, session).await,
                 Err(e) => tx.send(AppEvent::LoginFailed(human_error(&e))),
             }
@@ -1035,7 +1035,8 @@ impl Backend {
                 tx.send(AppEvent::LoginFailed("пустой код авторизации".into()));
                 return;
             };
-            let session = match auth::exchange_code(api.http(), &client_id, &attempt, &code).await {
+            let session = match auth::exchange_code(&api.http(), &client_id, &attempt, &code).await
+            {
                 Ok(s) => s,
                 Err(e) => {
                     tx.send(AppEvent::LoginFailed(human_error(&e)));
@@ -1082,7 +1083,7 @@ impl Backend {
         let tx = self.sink.clone();
 
         self.rt.spawn(async move {
-            match auth::refresh_session(api.http(), &session).await {
+            match auth::refresh_session(&api.http(), &session).await {
                 Ok(mut new_session) => {
                     if new_session.user.is_none() {
                         new_session.user = session.user.clone();

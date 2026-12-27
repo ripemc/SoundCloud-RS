@@ -48,7 +48,7 @@ impl Session {
     }
 
     pub fn needs_refresh(&self) -> bool {
-        self.refresh_token.is_some() && now_unix() + 90 >= self.expires_at
+        !self.paired && self.refresh_token.is_some() && now_unix() + 90 >= self.expires_at
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -401,4 +401,14 @@ fn refresh_uses_oauth_registration_independently_of_metadata() {
     );
     session.browser_client = Some("registered".into());
     assert_eq!(session.refresh_client_id(), "registered");
+}
+
+#[test]
+fn paired_sessions_do_not_start_unsupported_refresh() {
+    let mut session: Session =
+        serde_json::from_str(r#"{"access_token":"test","refresh_token":"test","expires_at":1}"#)
+            .unwrap();
+    assert!(session.needs_refresh());
+    session.paired = true;
+    assert!(!session.needs_refresh());
 }

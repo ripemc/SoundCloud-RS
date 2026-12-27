@@ -476,14 +476,14 @@ fn run_login_test() -> eframe::Result {
         settings.warp.then(|| paths.warp_file()),
     )
     .expect("api");
-    let mut session = match rt.block_on(browser_login::login(api.http(), shell::Browser::default()))
-    {
-        Ok(s) => s,
-        Err(e) => {
-            println!("{}", backend::human_error(&e));
-            std::process::exit(1);
-        }
-    };
+    let mut session =
+        match rt.block_on(browser_login::login(&api.http(), shell::Browser::default())) {
+            Ok(s) => s,
+            Err(e) => {
+                println!("{}", backend::human_error(&e));
+                std::process::exit(1);
+            }
+        };
     api.set_token(Some(session.access_token.clone()));
     let me = match rt.block_on(api.verify_login(&session)) {
         Ok(m) => m,

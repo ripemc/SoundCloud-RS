@@ -15,7 +15,11 @@ use url::Url;
 use crate::model::{Collection, LikeItem, Me, Playlist, Track, User};
 
 pub const API_BASE: &str = "https://api-v2.soundcloud.com";
-pub const USER_AGENT: &str = "SoundCloudRS/0.1.0 (Windows; native Rust client)";
+pub const USER_AGENT: &str = concat!(
+    "SoundCloudRS/",
+    env!("CARGO_PKG_VERSION"),
+    " (Windows; native Rust client)"
+);
 
 #[derive(Debug, Clone)]
 pub struct ApiError {
@@ -224,7 +228,8 @@ struct Identity {
 
 #[derive(Clone)]
 pub struct ApiClient {
-    http: Client,
+    http: Arc<RwLock<Client>>,
+    rebuilt: Arc<tokio::sync::Mutex<Option<std::time::Instant>>>,
     client_id: Arc<RwLock<String>>,
     identity: Arc<RwLock<Identity>>,
     fast_like: Arc<RwLock<Option<FastLikeSession>>>,
@@ -239,13 +244,6 @@ impl ApiClient {
         bypass: bool,
         warp_file: Option<std::path::PathBuf>,
     ) -> Result<Self> {
-        let mut builder = Client::builder()
-            .user_agent(USER_AGENT)
-            .connect_timeout(Duration::from_secs(12))
-            .timeout(Duration::from_secs(45))
-            .pool_max_idle_per_host(2)
-            .pool_idle_timeout(Duration::from_secs(12))
-            .gzip(true);
         let mut warp = None;
         let mut proxy_url = None;
         if bypass {
@@ -255,15 +253,15 @@ impl ApiClient {
             match crate::bypass::start(warp.clone()) {
                 Ok(addr) => {
                     let url = format!("http://{addr}");
-                    proxy_url = Some(url.clone());
-                    builder = builder.proxy(reqwest::Proxy::all(&url).context("DPI bypass proxy")?);
+                    proxy_url = Some(url);
                 }
                 Err(e) => eprintln!("DPI bypass disabled: {e:#}"),
             }
         }
-        let http = builder.build().context("build HTTP client")?;
+        let http = Self::build_http(proxy_url.as_deref())?;
         Ok(Self {
-            http,
+            http: Arc::new(RwLock::new(http)),
+            rebuilt: Default::default(),
             client_id: Arc::new(RwLock::new(normalize_client_id(client_id))),
             identity: Default::default(),
             fast_like: Arc::new(RwLock::new(None)),
@@ -286,8 +284,41 @@ impl ApiClient {
         self.warp.as_ref().map(|w| w.status_text())
     }
 
-    pub fn http(&self) -> &Client {
-        &self.http
+    fn build_http(proxy: Option<&str>) -> Result<Client> {
+        let mut builder = Client::builder()
+            .user_agent(USER_AGENT)
+            .connect_timeout(Duration::from_secs(12))
+            .timeout(Duration::from_secs(45))
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(12))
+            .gzip(true);
+
+        if let Some(url) = proxy {
+            builder = builder.proxy(reqwest::Proxy::all(url).context("DPI bypass proxy")?);
+        }
+        builder.build().context("build HTTP client")
+    }
+
+    pub fn http(&self) -> Client {
+        self.http.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    // Only failed reads initiate recovery. Keep identity, route and active streams intact.
+    async fn recover_transport(&self) {
+        let mut last = self.rebuilt.lock().await;
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(8)) {
+            return;
+        }
+        let proxy = self.proxy_url.clone();
+        let fresh = tokio::task::spawn_blocking(move || Self::build_http(proxy.as_deref())).await;
+        if let Ok(Ok(client)) = fresh {
+            let old = std::mem::replace(
+                &mut *self.http.write().unwrap_or_else(|e| e.into_inner()),
+                client,
+            );
+            drop(old);
+        }
+        *last = Some(std::time::Instant::now());
     }
 
     pub fn client_id(&self) -> String {
@@ -429,7 +460,7 @@ impl ApiClient {
             reqwest::Method::DELETE
         };
         let response = match self
-            .http
+            .http()
             .request(method, url)
             .headers(headers)
             .body(Vec::<u8>::new())
@@ -855,11 +886,13 @@ impl ApiClient {
         }
         // If the stored client id only exposes stale MP3 renditions, refresh it
         // from SoundCloud's hydration and fall back to the bundled web id.
-        let target = crate::client_id::discover(&self.http)
+        let target = crate::client_id::discover(&self.http())
             .await
             .unwrap_or_else(|_| crate::client_id::FALLBACK_CLIENT_ID.to_string());
-        if self.client_id() == metadata_client {
-            self.set_client_id(target);
+        if let Ok(mut id) = self.client_id.write()
+            && *id == metadata_client
+        {
+            *id = normalize_client_id(target);
         }
         if self.client_id() != metadata_client {
             fresh = self.track_public(track.id).await?;
@@ -952,7 +985,7 @@ impl ApiClient {
             }
         }
         let resp = self
-            .http
+            .http()
             .get(url)
             .send()
             .await
@@ -996,7 +1029,7 @@ impl ApiClient {
         if parsed.scheme() != "https" || !is_trusted_host(parsed.host_str().unwrap_or_default()) {
             return Err(anyhow!("untrusted asset URL"));
         }
-        let resp = self.http.get(url).send().await.context("asset request")?;
+        let resp = self.http().get(url).send().await.context("asset request")?;
         if !resp.status().is_success() {
             return Err(self.api_error(resp).await.into());
         }
@@ -1032,20 +1065,31 @@ impl ApiClient {
     }
 
     async fn get_json_url<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
-        match self.get_json_once(url, true).await {
-            Err(e) if retry_read(&e) => {
-                tokio::time::sleep(Duration::from_millis(650)).await;
-                self.get_json_once(url, true).await
-            }
-            result => result,
-        }
+        self.read_json(url, true).await
     }
 
     async fn get_json_url_anonymous<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
-        match self.get_json_once(url, false).await {
+        self.read_json(url, false).await
+    }
+
+    async fn read_json<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        authorized: bool,
+    ) -> Result<T> {
+        match self
+            .get_json_once(url, authorized, Duration::from_secs(10))
+            .await
+        {
             Err(e) if retry_read(&e) => {
-                tokio::time::sleep(Duration::from_millis(650)).await;
-                self.get_json_once(url, false).await
+                if status_of(&e).is_none() {
+                    self.recover_transport().await;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                } else {
+                    tokio::time::sleep(Duration::from_millis(650)).await;
+                }
+                self.get_json_once(url, authorized, Duration::from_secs(20))
+                    .await
             }
             result => result,
         }
@@ -1064,6 +1108,7 @@ impl ApiClient {
         &self,
         url: &str,
         authorized: bool,
+        timeout: Duration,
     ) -> Result<T> {
         let mut parsed = Url::parse(url).context("invalid API URL")?;
         if parsed.scheme() != "https" {
@@ -1073,13 +1118,8 @@ impl ApiClient {
         if !(host == "api-v2.soundcloud.com" || host == "api.soundcloud.com") {
             return Err(anyhow!("untrusted API host"));
         }
-        // next_href already contains client_id. Add it only if missing.
-        if !parsed.query_pairs().any(|(k, _)| k == "client_id") {
-            parsed
-                .query_pairs_mut()
-                .append_pair("client_id", &self.client_id());
-        }
-        let mut req = self.http.get(parsed);
+        update_page_client(&mut parsed, &self.client_id());
+        let mut req = self.http().get(parsed).timeout(timeout);
         if authorized {
             if let Some(token) = self.token() {
                 req = req.header("Authorization", format!("OAuth {token}"));
@@ -1112,6 +1152,40 @@ impl ApiClient {
     }
 }
 
+// A saved next_href can outlive the web id used for the previous page.
+// Leave opaque cursors byte-for-byte unchanged on the common path.
+fn update_page_client(url: &mut Url, current: &str) {
+    let mut ids = url.query_pairs().filter(|(k, _)| k == "client_id");
+    if ids.next().is_some_and(|(_, v)| v == current) && ids.next().is_none() {
+        return;
+    }
+    let query = url
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .filter(|part| {
+            !part.is_empty()
+                && !url::form_urlencoded::parse(part.as_bytes()).any(|(k, _)| k == "client_id")
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    url.set_query(if query.is_empty() { None } else { Some(&query) });
+    url.query_pairs_mut().append_pair("client_id", current);
+}
+#[test]
+fn pagination_updates_only_client_id() {
+    let mut url = Url::parse(
+        "https://api-v2.soundcloud.com/tracks?client_id=old&cursor=a%2Bb%20c&client%5Fid=older",
+    )
+    .unwrap();
+    update_page_client(&mut url, "fresh");
+    update_page_client(&mut url, "fresh");
+    assert_eq!(url.query(), Some("cursor=a%2Bb%20c&client_id=fresh"));
+    url.set_query(None);
+    update_page_client(&mut url, "first");
+    assert_eq!(url.query(), Some("client_id=first"));
+}
+
 fn normalize_client_id(id: String) -> String {
     if id == crate::client_id::LEGACY_CLIENT_ID {
         crate::client_id::FALLBACK_CLIENT_ID.to_string()
@@ -1133,9 +1207,12 @@ pub fn is_trusted_host(host: &str) -> bool {
 
 fn retry_read(error: &anyhow::Error) -> bool {
     matches!(status_of(error), Some(408 | 500 | 502..=504))
-        || error
-            .downcast_ref::<reqwest::Error>()
-            .is_some_and(|e| e.is_timeout() || e.is_connect() || e.is_body())
+        || error.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+            e.is_timeout()
+                || e.is_connect()
+                || e.is_body()
+                || (e.is_request() && !e.is_redirect() && !e.is_builder())
+        })
 }
 #[derive(Debug)]
 pub(crate) struct NoNativeStream;
@@ -1391,4 +1468,47 @@ fn stream_diagnostic_restarts_at_size_limit() {
     ApiClient::append_diagnostic(&path, "b\n");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "b\n");
     std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn transport_reset_is_shared_and_keeps_session() {
+    let api = ApiClient::new("web".into(), false, None).unwrap();
+    api.set_token(Some("test".into()));
+    let other = api.session_snapshot();
+    tokio::join!(api.recover_transport(), other.recover_transport());
+    let first = api.rebuilt.lock().await.unwrap();
+    other.recover_transport().await;
+    assert_eq!(api.rebuilt.lock().await.unwrap(), first);
+    assert!(Arc::ptr_eq(&api.http, &other.http));
+    assert_eq!(other.token().as_deref(), Some("test"));
+    assert_eq!(api.client_id(), "web");
+    assert!(api.proxy_url.is_none());
+}
+
+#[tokio::test]
+async fn broken_connection_retries_once_on_same_local_proxy() {
+    // Drop both CONNECTs without ever opening an upstream connection.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let mut api = ApiClient::new("test".into(), false, None).unwrap();
+    api.proxy_url = Some(proxy.clone());
+    *api.http.write().unwrap() = ApiClient::build_http(Some(&proxy)).unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            tx.send(()).unwrap();
+            drop(socket);
+        }
+    });
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        api.get_json_url_anonymous::<serde_json::Value>("https://api-v2.soundcloud.com/test"),
+    )
+    .await
+    .unwrap();
+    assert!(result.is_err());
+    assert!(api.rebuilt.lock().await.is_some());
+    server.abort();
+    let _ = server.await;
+    assert_eq!(rx.len(), 2);
 }

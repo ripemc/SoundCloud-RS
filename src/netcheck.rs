@@ -200,7 +200,7 @@ pub async fn check(api: &ApiClient, bypass: bool, warp_requested: bool) -> NetRe
             .unwrap_or_else(|| "WARP: статус недоступен".into())
     });
 
-    let client = api.http().clone();
+    let client = api.http();
     // Keep concurrent TLS handshakes bounded during initial library loading.
     let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
     let mut handles = Vec::with_capacity(TARGETS.len());

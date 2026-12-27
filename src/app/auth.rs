@@ -47,26 +47,34 @@ impl App {
         self.user_view = None;
         self.track_view = None;
         self.pending_paste = false;
+        self.last_refresh_attempt = None;
         self.refreshing = false;
     }
 
+    pub(super) fn begin_refresh(&mut self) {
+        if let Some(session) = self
+            .session
+            .as_ref()
+            .filter(|s| s.refresh_token.is_some() && !s.paired)
+        {
+            self.refreshing = true;
+            self.last_refresh_attempt = Some(Instant::now());
+            self.backend.refresh(session.clone());
+        }
+    }
+
     pub(super) fn handle_auth_error(&mut self, msg: &str) {
-        if self.refreshing || self.login.waiting {
+        if self.refreshing
+            || self.login.waiting
+            || self
+                .last_refresh_attempt
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(20))
+        {
             return;
         }
-        if self.session.is_some() {
-            let recently = self
-                .last_refresh_attempt
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(20));
-            if recently {
-                return;
-            }
-            if let Some(s) = self.session.clone().filter(|s| s.refresh_token.is_some()) {
-                self.refreshing = true;
-                self.last_refresh_attempt = Some(Instant::now());
-                self.backend.refresh(s);
-                return;
-            }
+        self.begin_refresh();
+        if self.refreshing {
+            return;
         }
         self.logout_local();
         self.login.open = true;
