@@ -1704,6 +1704,45 @@ mod interaction_tests {
         }
     }
     #[test]
+    fn player_empty_area_and_controls_have_separate_hits() {
+        for (x, y, expected) in [
+            (25., 550., 0),
+            (400., 550., 1),
+            (400., 595., 2),
+            (500., 512., 0),
+        ] {
+            let ctx = egui::Context::default();
+            let mut clicks = Vec::new();
+            for press in [None, Some(true), Some(false)] {
+                frame(&ctx, x, y, press, |ui| {
+                    egui::Panel::bottom("playerbar")
+                        .resizable(false)
+                        .exact_size(96.)
+                        .frame(Frame::NONE)
+                        .show(ui, |ui| {
+                            let bounds = ui.max_rect();
+                            let controls = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
+                            if player::player_background(ui, bounds) {
+                                clicks.push(0)
+                            }
+                            for (id, pos, size, sense) in [
+                                (1, [400., 550.], [100., 44.], Sense::click()),
+                                (2, [460., 593.], [920., 14.], Sense::click_and_drag()),
+                                (3, [25., 550.], [48., 48.], Sense::hover()),
+                            ] {
+                                let rect = Rect::from_center_size(pos.into(), size.into());
+                                if controls.interact(rect, Id::unique(id), sense).clicked() {
+                                    clicks.push(id)
+                                }
+                            }
+                            ui.take_available_space();
+                        });
+                });
+            }
+            assert_eq!(clicks, vec![expected]);
+        }
+    }
+    #[test]
     fn actions_get_clicks_without_starting_playback() {
         let ctx = egui::Context::default();
         theme::install(&ctx);

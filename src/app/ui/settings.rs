@@ -285,6 +285,50 @@ pub(super) fn interface_rows(ui: &mut Ui) -> Option<usize> {
     selected
 }
 impl App {
+    pub(super) fn player_settings(&mut self, ui: &mut Ui) {
+        ui.add_space(10.);
+        group(ui, |ui| {
+            self.settings_dirty |= Row::new(
+                Icon::Glyph(icons::WAVE_SINE),
+                "Кнопка плеера",
+                "Показывать перед регулятором громкости",
+            )
+            .toggle(ui, &mut self.settings.show_player_button);
+            self.settings_dirty |= Row::new(
+                Icon::Glyph(icons::ARROW_LEFT),
+                "Комментарии слева",
+                "Перенести блок влево от кнопок воспроизведения",
+            )
+            .toggle(ui, &mut self.settings.comments_left);
+            let mut seconds = self.settings.comment_interval_ms as f32 / 1000.;
+            let hint = if seconds == 0. {
+                "Сразу при достижении отметки".to_owned()
+            } else {
+                format!("Не чаще одного раза в {seconds:.1} с").replace('.', ",")
+            };
+            Row::new(
+                Icon::Glyph(icons::ARROW_CLOCKWISE),
+                "Интервал комментариев",
+                &hint,
+            )
+            .slider(ui, |ui| {
+                ui.spacing_mut().slider_width = ui.available_width();
+                ui.visuals_mut().selection.bg_fill = theme::ACCENT;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut seconds, 0.0..=10.)
+                            .step_by(0.5)
+                            .show_value(false)
+                            .trailing_fill(true),
+                    )
+                    .changed()
+                {
+                    self.settings.comment_interval_ms = (seconds * 1000.).round() as u32;
+                    self.settings_dirty = true;
+                }
+            });
+        });
+    }
     pub(super) fn sound_settings(&mut self, ui: &mut Ui) {
         let mut vol = self.audio.volume();
         group(ui, |ui| {

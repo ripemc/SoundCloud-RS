@@ -10,7 +10,7 @@ pub(super) fn fade(ui: &mut Ui, start: Option<Instant>) {
     }
 }
 
-const SWEEP: f32 = 1.15;
+pub(super) const SWEEP: f32 = 1.15;
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     t * t * (3. - 2. * t)
@@ -24,7 +24,7 @@ fn reveal(x: f32, y: f32, t: f32) -> f32 {
 
 // Store only samples across the diagonal, including a partially completed wave.
 impl HeroTint {
-    fn at(&self, d: f32, t: f32) -> Color32 {
+    pub(super) fn at(&self, d: f32, t: f32) -> Color32 {
         if t >= 1. {
             return self.to;
         }
@@ -33,7 +33,7 @@ impl HeroTint {
         let old = self.from[i].lerp_to_gamma(self.from[i + 1], x - i as f32);
         old.lerp_to_gamma(self.to, reveal(d, d, t))
     }
-    fn change(&mut self, track: u64, to: Color32, now: Instant) {
+    pub(super) fn change(&mut self, track: u64, to: Color32, now: Instant) {
         let t = now.duration_since(self.start).as_secs_f32() / SWEEP;
         self.from = std::array::from_fn(|i| self.at(i as f32 / 32., t));
         self.to = to;
@@ -131,7 +131,7 @@ fn reveal_starts_at_top_left_and_reaches_every_corner() {
 }
 
 // Vertical strips follow the rounded silhouette without an offscreen texture.
-fn gradient(ui: &Ui, r: Rect, wave: &HeroTint, t: f32) {
+pub(super) fn gradient(ui: &Ui, r: Rect, wave: &HeroTint, t: f32) {
     let mut mesh = egui::Mesh::default();
     let radius = 17.;
     for i in 0..=64 {
@@ -261,141 +261,161 @@ impl App {
         if progress < 1. {
             ui.ctx().request_repaint();
         }
-        self.draw_cover_at(ui, cover, t.cover_url(), 12);
-        if ui
-            .interact(cover, id.id.with("art"), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
+        let turn = id.id.with("turn");
         {
-            self.activate_row(t, &tracks, i);
-        }
-        let x = r.left() + 24.;
-        let y = r.top();
-        let p = ui.painter();
-        let label = match section {
-            HomeSection::Popular => "ПОПУЛЯРНОЕ",
-            HomeSection::Recommendations => "РЕКОМЕНДАЦИИ",
-            _ => "ДЛЯ ТЕБЯ",
-        };
-        p.text(
-            egui::pos2(x, y + 30.),
-            Align2::LEFT_CENTER,
-            icons::SPARKLE,
-            FontId::proportional(17.),
-            Color32::WHITE,
-        );
-        p.text(
-            egui::pos2(x + 24., y + 30.),
-            Align2::LEFT_CENTER,
-            label,
-            theme::semibold(12.),
-            Color32::WHITE,
-        );
-        let max = cover.left() - x - 54.;
-        for (key, text, offset, font, color, route) in [
-            (
-                "title",
-                t.title(),
-                57.,
-                theme::bold(30.),
-                Color32::WHITE,
-                Some(Route::Track(t.id)),
-            ),
-            (
-                "artist",
-                t.artist(),
-                101.,
-                theme::semibold(14.),
-                Color32::from_gray(215),
-                t.user.clone().map(Route::User),
-            ),
-        ] {
-            let pos = egui::pos2(x, y + offset);
-            let galley = elided_galley(ui, text, font, color, max);
-            let bounds = Rect::from_min_size(pos, galley.size());
-            let mut tint = color;
-            if let Some(route) = route {
-                let link = ui
-                    .interact(bounds, id.id.with(key), Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if link.hovered() && key == "artist" {
-                    tint = theme::ACCENT;
-                } else if link.hovered() {
-                    p.line_segment(
-                        [bounds.left_bottom(), bounds.right_bottom()],
-                        Stroke::new(1., color),
-                    );
-                }
-                if link.clicked() {
-                    self.navigate(route);
-                }
-            }
-            p.galley_with_override_text_color(pos, galley, tint);
-        }
-        let mut area = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_size(
-                    egui::pos2(x, y + 146.),
-                    egui::vec2(260., 40.),
-                ))
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        let playing = self.current_is(t.id) && self.audio.is_active() && !self.audio.is_paused();
-        if pill_button(
-            &mut area,
-            118.,
-            38.,
-            Some(if playing { icons::PAUSE } else { icons::PLAY }),
-            if playing {
-                "Пауза"
+            let motion = ui.ctx().data(|d| d.get_temp::<(Instant, usize, f32)>(turn));
+            let (i, dx, opacity) = if let Some((start, old, dir)) = motion
+                && start.elapsed().as_secs_f32() < 0.44
+                && old < n
+            {
+                ui.ctx().request_repaint();
+                page_turn(start.elapsed().as_secs_f32(), old, i, dir)
             } else {
-                "Слушать"
-            },
-            theme::ACCENT,
-            Color32::WHITE,
-            None,
-        )
-        .clicked()
-        {
-            self.activate_row(t, &tracks, i)
-        }
-        if row_action(
-            ui,
-            id.id.with("like"),
-            egui::pos2(x + 146., y + 166.),
-            icons::HEART,
-            self.is_liked(t.id),
-            true,
-        )
-        .on_hover_text("Нравится")
-        .clicked()
-        {
-            self.toggle_like(t)
-        }
-        if row_action(
-            ui,
-            id.id.with("radio"),
-            egui::pos2(x + 184., y + 166.),
-            icons::BROADCAST,
-            false,
-            true,
-        )
-        .on_hover_text("Радио")
-        .clicked()
-        {
-            self.play_radio(t.clone())
-        }
-        if ui
-            .interact(
-                Rect::from_min_size(egui::pos2(x, y + 14.), egui::vec2(160., 32.)),
-                id.id.with("open"),
-                Sense::click(),
+                (i, 0., 1.)
+            };
+            let t = &tracks[i];
+            let mut content = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            content.set_clip_rect(r.intersect(ui.clip_rect()));
+            content.multiply_opacity(opacity);
+            let ui = &mut content;
+            let cover = cover.translate(egui::vec2(dx, 0.));
+            self.draw_cover_at(ui, cover, t.cover_url(), 12);
+            if ui
+                .interact(cover, id.id.with("art"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.activate_row(t, &tracks, i);
+            }
+            let x = r.left() + 24. + dx;
+            let y = r.top();
+            let p = ui.painter();
+            let label = match section {
+                HomeSection::Popular => "ПОПУЛЯРНОЕ",
+                HomeSection::Recommendations => "РЕКОМЕНДАЦИИ",
+                _ => "ДЛЯ ТЕБЯ",
+            };
+            p.text(
+                egui::pos2(x, y + 30.),
+                Align2::LEFT_CENTER,
+                icons::SPARKLE,
+                FontId::proportional(17.),
+                Color32::WHITE,
+            );
+            p.text(
+                egui::pos2(x + 24., y + 30.),
+                Align2::LEFT_CENTER,
+                label,
+                theme::semibold(12.),
+                Color32::WHITE,
+            );
+            let max = cover.left() - x - 54.;
+            for (key, text, offset, font, color, route) in [
+                (
+                    "title",
+                    t.title(),
+                    57.,
+                    theme::bold(30.),
+                    Color32::WHITE,
+                    Some(Route::Track(t.id)),
+                ),
+                (
+                    "artist",
+                    t.artist(),
+                    101.,
+                    theme::semibold(14.),
+                    Color32::from_gray(215),
+                    t.user.clone().map(Route::User),
+                ),
+            ] {
+                let pos = egui::pos2(x, y + offset);
+                let galley = elided_galley(ui, text, font, color, max);
+                let bounds = Rect::from_min_size(pos, galley.size());
+                let mut tint = color;
+                if let Some(route) = route {
+                    let link = ui
+                        .interact(bounds, id.id.with(key), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if link.hovered() && key == "artist" {
+                        tint = theme::ACCENT;
+                    } else if link.hovered() {
+                        p.line_segment(
+                            [bounds.left_bottom(), bounds.right_bottom()],
+                            Stroke::new(1., color),
+                        );
+                    }
+                    if link.clicked() {
+                        self.navigate(route);
+                    }
+                }
+                p.galley_with_override_text_color(pos, galley, tint);
+            }
+            let mut area = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(Rect::from_min_size(
+                        egui::pos2(x, y + 146.),
+                        egui::vec2(260., 40.),
+                    ))
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            let playing =
+                self.current_is(t.id) && self.audio.is_active() && !self.audio.is_paused();
+            if pill_button(
+                &mut area,
+                118.,
+                38.,
+                Some(if playing { icons::PAUSE } else { icons::PLAY }),
+                if playing {
+                    "Пауза"
+                } else {
+                    "Слушать"
+                },
+                theme::ACCENT,
+                Color32::WHITE,
+                None,
             )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Все треки")
             .clicked()
-        {
-            self.navigate(Route::HomeSection(section))
+            {
+                self.activate_row(t, &tracks, i)
+            }
+            if row_action(
+                ui,
+                id.id.with("like"),
+                egui::pos2(x + 146., y + 166.),
+                icons::HEART,
+                self.is_liked(t.id),
+                true,
+            )
+            .on_hover_text("Нравится")
+            .clicked()
+            {
+                self.toggle_like(t)
+            }
+            if row_action(
+                ui,
+                id.id.with("radio"),
+                egui::pos2(x + 184., y + 166.),
+                icons::BROADCAST,
+                false,
+                true,
+            )
+            .on_hover_text("Радио")
+            .clicked()
+            {
+                self.play_radio(t.clone())
+            }
+            if ui
+                .interact(
+                    Rect::from_min_size(egui::pos2(x, y + 14.), egui::vec2(160., 32.)),
+                    id.id.with("open"),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Все треки")
+                .clicked()
+            {
+                self.navigate(Route::HomeSection(section))
+            }
         }
         if n > 1 {
             for (left, cx) in [(true, cover.left() - 24.), (false, cover.right() + 24.)] {
@@ -405,6 +425,9 @@ impl App {
                     egui::pos2(cx, cover.center().y),
                     left,
                 ) {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(turn, (Instant::now(), i, if left { -1_f32 } else { 1. }))
+                    });
                     self.home.featured = if left { (i + n - 1) % n } else { (i + 1) % n };
                     ui.ctx().request_repaint();
                 }
@@ -431,7 +454,10 @@ impl App {
                     Color32::from_white_alpha(105)
                 },
             );
-            if dot.clicked() {
+            if dot.clicked() && i != j {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(turn, (Instant::now(), i, if j < i { -1_f32 } else { 1. }))
+                });
                 self.home.featured = j;
                 ui.ctx().request_repaint();
             }
@@ -885,4 +911,21 @@ fn home_slide_reverses_and_settles() {
     assert!(slide(Popular, ForYou, 0.2).1 < 0.);
     assert_eq!(slide(ForYou, Popular, 0.12).2, 0.);
     assert_eq!(slide(ForYou, Popular, 0.4), (Popular, 0., 1.));
+}
+
+fn page_turn(seconds: f32, old: usize, new: usize, dir: f32) -> (usize, f32, f32) {
+    if seconds < 0.15 {
+        let t = smooth(seconds / 0.15);
+        (old, -18. * dir * t, 1. - t)
+    } else {
+        let t = smooth((seconds - 0.15) / 0.29);
+        (new, 22. * dir * (1. - t), t)
+    }
+}
+#[test]
+fn page_turn_reverses_across_wrap() {
+    assert_eq!(page_turn(0., 4, 0, 1.), (4, 0., 1.));
+    assert!(page_turn(0.1, 4, 0, 1.).1 < 0.);
+    assert!(page_turn(0.2, 0, 4, -1.).1 < 0.);
+    assert_eq!(page_turn(0.45, 0, 4, -1.), (4, 0., 1.));
 }

@@ -15,7 +15,7 @@ impl App {
                     .inner_margin(Margin {
                         left: 0,
                         right: 0,
-                        top: 10,
+                        top: 0,
                         bottom: 0,
                     }),
             )
@@ -23,19 +23,26 @@ impl App {
                 if self.panel_draft.is_some() {
                     panel_ui.disable();
                 }
-                let bar = panel_ui.max_rect();
+                let bounds = panel_ui.max_rect();
+                let mut bar = bounds;
+                bar.min.y += 10.;
                 let mut ui = panel_ui.new_child(egui::UiBuilder::new().max_rect(bar));
                 let h = bar.height();
                 let group_w = (bar.width() - 24.0).max(600.0);
                 let gx = bar.center().x - group_w * 0.5;
                 let top = bar.min.y - 5.0;
-                let gap = 8.0;
-                let side_w = ((group_w - 360.0) * 0.5).clamp(200.0, 300.0);
-                let center_w = (group_w - side_w * 2.0 - gap * 2.0).max(180.0);
+                let has_track = self.player.track.is_some();
+                if has_track && player_background(panel_ui, bounds) {
+                    self.now.open = !self.now.open;
+                }
+                let (side_w, center_x, caption) =
+                    player_regions(group_w, self.settings.comments_left, has_track);
                 let title_w = (side_w - 158.0).clamp(42.0, 200.0);
                 let left_rect = Rect::from_min_size(egui::pos2(gx, top), Vec2::new(side_w, h));
-                let center_rect =
-                    Rect::from_min_size(egui::pos2(gx + side_w + gap, top), Vec2::new(center_w, h));
+                let center_rect = Rect::from_center_size(
+                    egui::pos2(gx + center_x, top + h * 0.5),
+                    Vec2::new(300., h),
+                );
                 let right_rect = Rect::from_min_size(
                     egui::pos2(gx + group_w - side_w, top),
                     Vec2::new(side_w, h),
@@ -46,6 +53,7 @@ impl App {
                         .max_rect(left_rect)
                         .layout(Layout::left_to_right(Align::Center)),
                     |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.;
                         // Left: current track
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(54.0), Sense::hover());
                         let current_track = self.player.track.clone();
@@ -197,9 +205,9 @@ impl App {
                 // Center: everything (times and transport) sits exactly on the axis.
                 // Fixed-width time columns mean changing digits never move anything.
                 let axis = center_rect.center().y;
-                let has_track = self.player.track.is_some();
+
                 let time_w = 42.0;
-                let controls_w = 192.0 + (time_w + 8.0) * 2.0;
+                let controls_w = 300.;
                 let transport_rect = Rect::from_center_size(
                     egui::pos2(center_rect.center().x, axis),
                     Vec2::new(controls_w, 38.0),
@@ -216,6 +224,7 @@ impl App {
                         .max_rect(transport_rect)
                         .layout(Layout::left_to_right(Align::Center)),
                     |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.;
                         ui.allocate_ui_with_layout(
                             Vec2::new(time_w, 20.0),
                             Layout::right_to_left(Align::Center),
@@ -338,42 +347,14 @@ impl App {
                         );
                     },
                 );
-                let expand = Rect::from_center_size(
-                    egui::pos2((left_rect.right() + transport_rect.left()) * 0.5, axis),
-                    Vec2::splat(30.),
-                );
-                let button = ui
-                    .interact(expand, Id::unique("show-player"), Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Экран воспроизведения");
-                ui.painter().text(
-                    expand.center(),
-                    Align2::CENTER_CENTER,
-                    icons::WAVE_SINE,
-                    FontId::proportional(20.),
-                    if button.hovered() || self.now.open {
-                        theme::ACCENT
-                    } else {
-                        theme::MUTED
-                    },
-                );
-                if button.clicked() && has_track {
-                    self.now.open = !self.now.open;
-                }
-                if has_track
-                    && ui
-                        .interact(
-                            Rect::from_center_size(
-                                egui::pos2(left_rect.left() + 27., axis),
-                                Vec2::splat(54.),
-                            ),
-                            Id::unique("show-player-cover"),
-                            Sense::click(),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                {
-                    self.now.open = !self.now.open;
+                if has_track {
+                    self.draw_caption(
+                        &mut ui,
+                        Rect::from_center_size(
+                            egui::pos2(gx + caption.center().x, axis),
+                            Vec2::new(caption.width(), 44.),
+                        ),
+                    );
                 }
                 self.draw_progress(&mut ui, bar);
 
@@ -384,7 +365,14 @@ impl App {
                         .layout(Layout::right_to_left(Align::Center)),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 4.;
-                        let (base, extra) = volume_widths(side_w);
+                        let (base, extra) = volume_widths(
+                            side_w
+                                - if self.settings.show_player_button {
+                                    34.
+                                } else {
+                                    0.
+                                },
+                        );
                         let mut vol = self.audio.volume();
                         if volume_slider(ui, Id::unique("player-volume"), &mut vol, base, extra) {
                             self.audio.set_volume(vol);
@@ -399,6 +387,23 @@ impl App {
                             .size(17.0)
                             .color(theme::MUTED),
                         );
+                        if self.settings.show_player_button
+                            && icon_button(
+                                ui,
+                                icons::WAVE_SINE,
+                                16.,
+                                if self.now.open {
+                                    theme::ACCENT
+                                } else {
+                                    theme::MUTED
+                                },
+                            )
+                            .on_hover_text("Экран воспроизведения")
+                            .clicked()
+                            && has_track
+                        {
+                            self.now.open = !self.now.open;
+                        }
                         let radio = icon_button(
                             ui,
                             icons::BROADCAST,
@@ -543,4 +548,52 @@ fn volume_expansion_fits_beside_queue() {
             base > 2. * VOLUME_RAIL_PAD && extra > 0. && base + extra + 104. <= width as f32 + 0.01
         );
     }
+}
+
+fn player_regions(w: f32, left: bool, active: bool) -> (f32, f32, Rect) {
+    let side = (206. + (w - 894.).max(0.) * 0.21).min(300.);
+    let gap = 8.;
+    let width = (w - 2. * side - 300. - 3. * gap)
+        .min(158. + (w - 894.).max(0.) * 0.26)
+        .min(360.);
+    let shift = if active {
+        (side + width + 2. * gap + 150. - w * 0.5).max(0.)
+    } else {
+        0.
+    };
+    let center = w * 0.5 + if left { shift } else { -shift };
+    let space = (if left { center } else { w - center }) - 150. - side - 2. * gap;
+    let width = space.min(490.).max(0.);
+    let x = if left {
+        center - 150. - gap - width
+    } else {
+        center + 150. + gap
+    };
+    (
+        side,
+        center,
+        Rect::from_min_size(egui::pos2(x, 0.), egui::vec2(width, 44.)),
+    )
+}
+#[test]
+fn comments_clear_both_controls_and_expand() {
+    for w in [894., 1024., 1280., 1600., 2400.] {
+        for left in [false, true] {
+            let (side, c, r) = player_regions(w, left, true);
+            assert!(r.width() > 120. && r.left() >= side && r.right() <= w - side);
+            assert!(if left {
+                r.right() < c - 150.
+            } else {
+                r.left() > c + 150.
+            });
+            assert!(c - 150. >= side && c + 150. <= w - side);
+            assert!(volume_widths(side - 34.).1 > 0.);
+        }
+    }
+}
+
+// Register first so the transport, caption and seek rail win hit testing.
+pub(super) fn player_background(ui: &mut Ui, area: Rect) -> bool {
+    ui.interact(area, Id::unique("player-background"), Sense::click())
+        .clicked()
 }

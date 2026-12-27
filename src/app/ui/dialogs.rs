@@ -291,20 +291,24 @@ impl App {
                                 .max_height(body)
                                 .auto_shrink(false)
                                 .show(ui, |ui| match self.settings_tab {
-                                    0 => match interface_rows(ui) {
-                                        Some(0) => {
-                                            close = true;
-                                            self.navigate(Route::Home);
-                                            self.panel_draft = Some([
-                                                self.settings.top_height,
-                                                self.settings.player_height,
-                                            ]);
+                                    0 => {
+                                        let action = interface_rows(ui);
+                                        self.player_settings(ui);
+                                        match action {
+                                            Some(0) => {
+                                                close = true;
+                                                self.navigate(Route::Home);
+                                                self.panel_draft = Some([
+                                                    self.settings.top_height,
+                                                    self.settings.player_height,
+                                                ]);
+                                            }
+                                            Some(1) => {
+                                                self.open_keys();
+                                            }
+                                            _ => {}
                                         }
-                                        Some(1) => {
-                                            self.open_keys();
-                                        }
-                                        _ => {}
-                                    },
+                                    }
                                     1 => self.sound_settings(ui),
                                     2 => self.network_settings(ui),
                                     3 => self.update_settings(ui),

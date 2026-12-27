@@ -90,6 +90,9 @@ pub(in crate::app) struct Now {
     id: u64,
     wave: Vec<u8>,
     rows: Vec<Comment>,
+    pub(in crate::app) caption: Caption,
+    tint: Option<HeroTint>,
+    switched: Option<Instant>,
     order: Order,
     indices: Vec<usize>,
     next: Option<String>,
@@ -201,7 +204,12 @@ impl App {
         if self.now.id != id {
             let open = self.now.open && id != 0;
             let zoom = self.now.zoom.take();
+            let tint = self.now.tint.take();
             self.now = Now::default();
+            self.now.tint = tint;
+            if open {
+                self.now.switched = Some(Instant::now());
+            }
             self.now.zoom = zoom;
             self.now.open = open;
             self.now.id = id;
@@ -323,6 +331,63 @@ impl App {
         }
         art.texture.clone()
     }
+    pub(super) fn draw_caption(&mut self, ui: &mut Ui, row: Rect) {
+        let ms = (self.player.position * 1000.) as u64;
+        let candidate = self.now.current(ms).map(|c| c.id);
+        let id = self
+            .now
+            .caption
+            .select(ms, candidate, self.settings.comment_interval_ms);
+        let comment = id.and_then(|id| self.now.rows.iter().find(|c| c.id == id));
+        let hit = ui
+            .interact(row, Id::unique("now-caption"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let label = comment.map_or_else(
+            || "Комментарии".to_string(),
+            |c| format!("{}  ·  {}", c.author(), c.body.replace(['\r', '\n'], " ")),
+        );
+        let p = ui.painter();
+        p.rect_filled(
+            row,
+            14.,
+            if hit.hovered() {
+                theme::SURFACE_3
+            } else {
+                theme::SURFACE_2
+            },
+        );
+        let mut job = egui::text::LayoutJob::simple(
+            theme::display_text(&label),
+            theme::semibold(12.),
+            if comment.is_some() {
+                theme::TEXT
+            } else {
+                theme::MUTED
+            },
+            (row.width() - 36.).max(1.),
+        );
+        job.wrap.max_rows = 2;
+        job.wrap.overflow_character = Some('…');
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        p.with_clip_rect(row.intersect(ui.clip_rect())).galley(
+            row.left_center() + egui::vec2(11., -g.size().y * 0.5),
+            g,
+            theme::TEXT,
+        );
+        p.text(
+            row.right_center() - egui::vec2(13., 0.),
+            Align2::CENTER_CENTER,
+            icons::CARET_RIGHT,
+            FontId::proportional(14.),
+            theme::ACCENT,
+        );
+        if hit.clicked() {
+            self.now.show = true;
+        }
+        if comment.is_some() {
+            hit.on_hover_text(label);
+        }
+    }
     pub(super) fn now_panel(&mut self, ui: &mut Ui) -> bool {
         if self.now.open
             && ui.input(|i| i.key_pressed(egui::Key::Escape))
@@ -340,56 +405,6 @@ impl App {
             return false;
         };
         let r = ui.max_rect();
-        let comment = self.now.current((self.player.position * 1000.) as u64);
-        if reveal > 0. || comment.is_some() {
-            let row = Rect::from_center_size(
-                r.center_bottom() - egui::vec2(0., 24.),
-                egui::vec2(r.width().min(680.), 44.),
-            );
-            let hit = ui
-                .interact(row, Id::unique("now-caption"), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let label = comment.map_or_else(
-                || "Комментарии".to_string(),
-                |c| format!("{}   ·   {}", c.author(), c.body.replace(['\r', '\n'], " ")),
-            );
-            if hit.clicked() {
-                self.now.show = true;
-            }
-            let p = ui.painter();
-            p.rect_filled(
-                row,
-                16.,
-                if hit.hovered() {
-                    theme::SURFACE_3
-                } else {
-                    theme::SURFACE_2
-                },
-            );
-            let g = elided_galley(
-                ui,
-                &label,
-                theme::semibold(14.),
-                theme::TEXT,
-                row.width() - 64.,
-            );
-            p.galley(
-                row.left_center() + egui::vec2(18., -g.size().y * 0.5),
-                g,
-                theme::TEXT,
-            );
-            p.text(
-                row.right_center() - egui::vec2(20., 0.),
-                Align2::CENTER_CENTER,
-                icons::CARET_RIGHT,
-                FontId::proportional(16.),
-                theme::ACCENT,
-            );
-            ui.set_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(
-                r.min,
-                egui::pos2(r.right(), row.top() - 4.),
-            )));
-        }
         if reveal <= 0. {
             if self.now.zoom.is_none() {
                 self.now.art = None;
@@ -397,7 +412,7 @@ impl App {
             return false;
         }
         let mut panel = r;
-        panel.max.y -= 56.;
+
         panel = panel.translate(egui::vec2(0., (1. - reveal).powi(2) * panel.height()));
         ui.multiply_opacity(reveal);
         let pos = self.player.seek_drag.unwrap_or(self.player.position) as f32
@@ -406,13 +421,36 @@ impl App {
         let tint = track
             .cover_url()
             .and_then(|url| self.images.tint(url))
-            .unwrap_or(theme::ACCENT);
+            .unwrap_or_else(|| self.now.tint.as_ref().map_or(theme::ACCENT, |v| v.to));
+        let now = Instant::now();
+        let sweep = self.now.tint.get_or_insert_with(|| HeroTint {
+            track: track.id,
+            from: [theme::SURFACE; 33],
+            to: tint,
+            start: now,
+        });
+        if sweep.track != track.id || sweep.to != tint {
+            sweep.change(track.id, tint, now);
+        }
+        let progress = now.duration_since(sweep.start).as_secs_f32() / showcase::SWEEP;
+        showcase::gradient(ui, panel, sweep, progress);
+        let tint = sweep.at(0.5, progress);
+        let enter = self
+            .now
+            .switched
+            .map_or(1., |start| (start.elapsed().as_secs_f32() / 0.46).min(1.));
+        if progress < 1. || enter < 1. {
+            ui.ctx().request_repaint();
+        }
         let p = ui.painter().clone();
         let intensity = envelope(wave, pos);
-        p.rect_filled(panel, 24., theme::SURFACE.lerp_to_gamma(tint, 0.07));
+        let bass = self.audio.bass().unwrap_or(intensity);
+        let pulse = ui
+            .ctx()
+            .animate_value_with_time(Id::unique("bass-pulse"), bass, 0.085);
         // A radial glow uses a single small mesh, independent of resolution.
         let mut glow = egui::Mesh::default();
-        glow.colored_vertex(panel.center(), tint.gamma_multiply(0.30 + intensity * 0.28));
+        glow.colored_vertex(panel.center(), tint.gamma_multiply(0.18 + pulse * 0.50));
         for i in 0..=48 {
             let angle = i as f32 * std::f32::consts::TAU / 48.;
             glow.colored_vertex(
@@ -431,7 +469,7 @@ impl App {
         for n in 0..72 {
             let f = (n as f32 + 0.5) / 72.;
             let level = envelope(wave, pos + (f - 0.5) * 0.032);
-            let h = level * panel.height() * (0.44 + intensity * 0.29);
+            let h = level * panel.height() * (0.40 + intensity * 0.19 + pulse * 0.19);
             let rect = Rect::from_center_size(
                 egui::pos2(panel.left() + panel.width() * f, panel.center().y),
                 egui::vec2(panel.width() / 105., h),
@@ -441,7 +479,21 @@ impl App {
             }
         }
         let side = (panel.height() - 116.).clamp(90., 410.);
-        let cover = Rect::from_center_size(panel.center() - egui::vec2(0., 37.), Vec2::splat(side));
+        let offset = (1. - enter).powi(3);
+        let center = panel.center() + egui::vec2(offset * 36., -37.);
+        let cover = Rect::from_center_size(
+            center,
+            Vec2::splat(side * (0.976 + 0.024 * pulse - 0.055 * offset)),
+        );
+        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(panel));
+        content.multiply_opacity(1. - offset);
+        let ui = &mut content;
+        let p = ui.painter().clone();
+        p.rect_filled(
+            cover.expand(3. + pulse * 9.),
+            25.,
+            tint.gamma_multiply(0.08 + 0.17 * pulse),
+        );
         let url = track.cover_url().map(upgrade_art_url);
         if let Some(texture) = url.as_deref().and_then(|u| self.large_art(ui, u)) {
             egui::Image::new(egui::load::SizedTexture::new(texture.id(), cover.size()))
@@ -464,8 +516,8 @@ impl App {
             let g = elided_galley(ui, text, theme::bold(size), color, panel.width() - 54.);
             p.galley(
                 egui::pos2(
-                    panel.center().x - g.size().x / 2.,
-                    cover.bottom() + y - g.size().y / 2.,
+                    center.x - g.size().x / 2.,
+                    center.y + side * 0.5 + y - g.size().y / 2.,
                 ),
                 g,
                 color,
@@ -713,4 +765,37 @@ async fn public_player_metadata() {
         comments.len(),
         comments.iter().filter(|v| v.likes_count.is_some()).count()
     );
+}
+
+#[derive(Default)]
+pub(in crate::app) struct Caption {
+    shown: Option<u64>,
+    since: u64,
+    last: u64,
+}
+impl Caption {
+    fn select(&mut self, ms: u64, candidate: Option<u64>, interval: u32) -> Option<u64> {
+        if ms < self.last || ms.saturating_sub(self.last) > 1500 {
+            self.shown = None;
+        }
+        self.last = ms;
+        if candidate != self.shown
+            && (self.shown.is_none() || ms.saturating_sub(self.since) >= u64::from(interval))
+        {
+            self.since = ms;
+            self.shown = candidate;
+        }
+        self.shown
+    }
+}
+#[test]
+fn captions_follow_playback_and_seek() {
+    let mut c = Caption::default();
+    assert_eq!(c.select(100, Some(1), 3000), Some(1));
+    assert_eq!(c.select(1200, Some(2), 3000), Some(1));
+    assert_eq!(c.select(2400, Some(3), 3000), Some(1));
+    assert_eq!(c.select(3100, Some(4), 3000), Some(4));
+    assert_eq!(c.select(3101, Some(5), 0), Some(5));
+    assert_eq!(c.select(200, Some(1), 3000), Some(1));
+    assert_eq!(c.select(60000, None, 3000), None);
 }

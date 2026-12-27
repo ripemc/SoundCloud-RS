@@ -1,5 +1,7 @@
+mod bass;
 use std::fs::File;
 use std::path::Path;
+use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -12,6 +14,7 @@ pub const VOLUME_MIN: f32 = 0.0;
 pub const VOLUME_MAX: f32 = 1.0;
 
 pub struct AudioEngine {
+    meter: Arc<bass::Level>,
     player: Option<Player>,
     protected: Option<crate::playready::ProtectedAudio>,
     sink: Option<MixerDeviceSink>,
@@ -21,6 +24,7 @@ pub struct AudioEngine {
 impl AudioEngine {
     pub fn new(volume: f32) -> Self {
         Self {
+            meter: Default::default(),
             player: None,
             protected: None,
             sink: None,
@@ -50,7 +54,8 @@ impl AudioEngine {
         crate::bench::sample("decoder");
         let player = Player::connect_new(sink.mixer());
         player.set_volume(self.volume);
-        player.append(decoder);
+        self.meter = Default::default();
+        player.append(bass::Meter::new(decoder, self.meter.clone()));
         player.play();
         self.player = Some(player);
         self.duration = duration;
@@ -81,6 +86,17 @@ impl AudioEngine {
         Ok(())
     }
 
+    pub fn set_metering(&self, on: bool) {
+        self.meter.enabled.store(on, Ordering::Relaxed);
+    }
+    pub fn bass(&self) -> Option<f32> {
+        if self.is_paused() {
+            return Some(0.);
+        }
+        self.protected
+            .is_none()
+            .then(|| f32::from_bits(self.meter.value.load(Ordering::Relaxed)))
+    }
     pub fn set_background(&self, background: bool) {
         if let Some(p) = &self.protected {
             p.set_background(background);

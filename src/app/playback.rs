@@ -374,6 +374,7 @@ impl App {
         }
         let s = seconds.clamp(0.0, self.audio.duration().as_secs_f64());
         if self.audio.seek(Duration::from_secs_f64(s)).is_ok() {
+            self.now.caption = Default::default();
             self.player.position = self.audio.position().as_secs_f64();
         } else {
             self.toast("Не удалось перемотать трек", ToastKind::Error);

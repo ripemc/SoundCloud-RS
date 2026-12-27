@@ -211,6 +211,9 @@ fn default_warp_enabled() -> bool {
 pub struct Settings {
     pub top_height: f32,
     pub player_height: f32,
+    pub comments_left: bool,
+    pub comment_interval_ms: u32,
+    pub show_player_button: bool,
     pub volume: f32,
     pub cache_limit_mb: u64,
     pub client_id: Option<String>,
@@ -233,6 +236,9 @@ impl Default for Settings {
         Self {
             top_height: 64.,
             player_height: 96.,
+            comments_left: false,
+            comment_interval_ms: 3000,
+            show_player_button: false,
             volume: 0.75,
             cache_limit_mb: 1024,
             client_id: None,
@@ -257,6 +263,7 @@ impl Settings {
         };
         let mut s: Self = serde_json::from_slice(&bytes).unwrap_or_default();
         s.top_height = s.top_height.clamp(56., 180.);
+        s.comment_interval_ms = s.comment_interval_ms.min(10000);
         s.player_height = s.player_height.clamp(80., 240.);
         s.volume = s
             .volume
@@ -490,4 +497,15 @@ fn panel_sizes_round_trip() {
     let t = Settings::load(&p);
     assert_eq!((t.top_height, t.player_height), (85., 121.));
     fs::remove_file(p).unwrap();
+}
+
+#[test]
+fn old_settings_keep_player_defaults() {
+    let mut s: Settings = serde_json::from_str("{}").unwrap();
+    assert!(!s.comments_left && !s.show_player_button && s.comment_interval_ms == 3000);
+    s.comments_left = true;
+    s.show_player_button = true;
+    s.comment_interval_ms = 0;
+    let copy: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+    assert!(copy.comments_left && copy.show_player_button && copy.comment_interval_ms == 0);
 }

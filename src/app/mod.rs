@@ -267,6 +267,8 @@ impl App {
             self.minimized_at = None;
         }
         self.audio
+            .set_metering(self.now.open && !hidden && ctx.input(|i| i.focused));
+        self.audio
             .set_background(hidden || !ctx.input(|i| i.focused));
         let remaining = self.audio.duration().saturating_sub(position);
         if let Some(d) = frame_delay(
