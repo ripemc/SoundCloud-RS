@@ -113,8 +113,12 @@ impl App {
             close = true;
         }
         if let Some(i) = play_index {
-            self.queue_pos = i;
-            self.start_current();
+            if i == self.queue_pos && self.queue.get(i).is_some_and(|t| self.current_is(t.id)) {
+                self.toggle_play();
+            } else {
+                self.queue_pos = i;
+                self.start_current();
+            }
             close = true;
         }
         if close {

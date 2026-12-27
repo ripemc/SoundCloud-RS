@@ -286,7 +286,7 @@ impl App {
         } else {
             76.0
         };
-        let right_w = 190.0 + profile_w;
+        let right_w = 152.0 + profile_w;
         let window_w = ui.available_width();
         let bar_width = (window_w - 20.0).max(300.0);
         let max_field = (bar_width - left_w - right_w - 20.0).clamp(140.0, 620.0);
@@ -577,13 +577,6 @@ impl App {
                         .layout(Layout::left_to_right(Align::Center)),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        if self.nav_icon(ui, icons::QUEUE, "Очередь", false).clicked() {
-                            self.queue_open = true;
-                        }
-                        if self.nav_icon(ui, icons::GEAR, "Настройки", false).clicked() {
-                            self.settings_open = true;
-                            self.backend.cache_size(false);
-                        }
                         if self.session.is_some() {
                             self.account_avatar(ui, profile_t);
                         } else if ui
@@ -601,6 +594,10 @@ impl App {
                             .clicked()
                         {
                             self.login.open = true;
+                        }
+                        if self.nav_icon(ui, icons::GEAR, "Настройки", false).clicked() {
+                            self.settings_open = true;
+                            self.backend.cache_size(false);
                         }
                         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                         if window_control(ui, WindowControl::Minimize)

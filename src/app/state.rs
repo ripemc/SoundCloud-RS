@@ -114,7 +114,7 @@ pub(super) struct HomeState {
     pub(super) featured: usize,
     pub(super) section: HomeSection,
     pub(super) hero: Option<HeroTint>,
-    pub(super) changed: Option<Instant>,
+    pub(super) changed: Option<(Instant, HomeSection)>,
     pub(super) playlist_changed: Option<Instant>,
     pub(super) playlist_pending: Option<usize>,
     pub(super) popular: Page<Track>,

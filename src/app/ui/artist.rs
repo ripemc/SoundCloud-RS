@@ -766,7 +766,7 @@ impl App {
                                 color,
                             );
                             if row_resp.clicked() {
-                                self.play_track(track.clone(), p.tracks.clone(), index);
+                                self.activate_row(track, &p.tracks, index);
                             }
                         }
                         if p.tracks.len() > 3 {

@@ -85,26 +85,28 @@ pub(super) fn hero_arrow(ui: &Ui, id: Id, center: egui::Pos2, left: bool) -> boo
     let hover = ui
         .ctx()
         .animate_bool_with_time(id.with("hover"), resp.hovered(), 0.22);
-    let mut mesh = egui::Mesh::default();
-    // Fade back to transparent on both sides to avoid a hard vertical seam.
-    for i in 0..=8 {
-        let y = i as f32 / 4. - 1.;
-        for x in [-1_f32, -0.5, 0., 0.5, 1.] {
-            let alpha = (1. - y * y).powi(2) * (1. - x * x).powi(2) * (50. + 65. * hover);
-            mesh.colored_vertex(
-                center + egui::vec2(x * 20., y * 46.),
-                Color32::from_black_alpha(alpha as u8),
-            );
-        }
-        if i > 0 {
-            let a = 5 * (i - 1);
-            for j in a..a + 4 {
-                mesh.add_triangle(j, j + 1, j + 5);
-                mesh.add_triangle(j + 1, j + 5, j + 6);
+    if hover > 0. {
+        let mut mesh = egui::Mesh::default();
+        // Fade back to transparent on both sides to avoid a hard vertical seam.
+        for i in 0..=8 {
+            let y = i as f32 / 4. - 1.;
+            for x in [-1_f32, -0.5, 0., 0.5, 1.] {
+                let alpha = (1. - y * y).powi(2) * (1. - x * x).powi(2) * (115. * hover);
+                mesh.colored_vertex(
+                    center + egui::vec2(x * 20., y * 46.),
+                    Color32::from_black_alpha(alpha as u8),
+                );
+            }
+            if i > 0 {
+                let a = 5 * (i - 1);
+                for j in a..a + 4 {
+                    mesh.add_triangle(j, j + 1, j + 5);
+                    mesh.add_triangle(j + 1, j + 5, j + 6);
+                }
             }
         }
+        ui.painter().add(egui::Shape::mesh(mesh));
     }
-    ui.painter().add(egui::Shape::mesh(mesh));
     ui.painter().text(
         center,
         Align2::CENTER_CENTER,
@@ -265,7 +267,7 @@ impl App {
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
-            self.play_track(t.clone(), tracks.clone(), i);
+            self.activate_row(t, &tracks, i);
         }
         let x = r.left() + 24.;
         let y = r.top();
@@ -338,19 +340,24 @@ impl App {
                 ))
                 .layout(Layout::left_to_right(Align::Center)),
         );
+        let playing = self.current_is(t.id) && self.audio.is_active() && !self.audio.is_paused();
         if pill_button(
             &mut area,
             118.,
             38.,
-            Some(icons::PLAY),
-            "Слушать",
+            Some(if playing { icons::PAUSE } else { icons::PLAY }),
+            if playing {
+                "Пауза"
+            } else {
+                "Слушать"
+            },
             theme::ACCENT,
             Color32::WHITE,
             None,
         )
         .clicked()
         {
-            self.play_track(t.clone(), tracks.clone(), i)
+            self.activate_row(t, &tracks, i)
         }
         if row_action(
             ui,
@@ -473,9 +480,10 @@ impl App {
                                 );
                             }
                             ui.add_space(9.);
-                            if resp.clicked() {
+                            if resp.clicked() && !active {
+                                self.home.changed = Some((Instant::now(), self.home.section));
                                 self.home.section = selected;
-                                self.home.changed = Some(Instant::now());
+                                ui.ctx().request_repaint();
                             }
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -495,60 +503,31 @@ impl App {
                         });
                     });
                     ui.add_space(5.);
-                    fade(ui, self.home.changed);
-                    let page = match self.home.section {
-                        HomeSection::Recommendations => &self.recs,
-                        HomeSection::Popular => &self.home.popular,
-                        HomeSection::ForYou => &self.for_you,
-                    };
-                    let items = page.items.clone();
-                    if items.is_empty() {
-                        if page.loading {
-                            self.skeleton_tracks(ui, 4);
+                    let target = self.home.section;
+                    let (section, shift, opacity) = if let Some((start, from)) = self.home.changed {
+                        let elapsed = start.elapsed().as_secs_f32();
+                        if elapsed < 0.32 {
+                            ui.ctx().request_repaint();
                         } else {
-                            if let Some(error) = &page.error {
-                                ui.label(error);
-                                if ui.link("Повторить").clicked() {
-                                    self.refresh_home();
-                                }
-                            } else {
-                                ui.label("Треков пока нет");
-                            }
+                            self.home.changed = None;
                         }
+                        slide(from, target, elapsed)
+                    } else {
+                        (target, 0., 1.)
+                    };
+                    let viewport = ui.available_rect_before_wrap();
+                    let mut list = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt(("home-list", section as u8))
+                            .max_rect(viewport.translate(egui::vec2(shift, 0.))),
+                    );
+                    list.set_clip_rect(ui.clip_rect().intersect(viewport));
+                    list.multiply_opacity(opacity);
+                    if section != target {
+                        list.disable();
                     }
-                    ui.spacing_mut().item_spacing.y = 2.;
-                    let (source, _) = self.featured_source();
-                    let reserved = &source[..hero_count(source.len())];
-                    if !items.is_empty()
-                        && items
-                            .iter()
-                            .all(|t| reserved.iter().any(|top| top.id == t.id))
-                    {
-                        ui.label(
-                            RichText::new("Все треки этой подборки уже в карусели")
-                                .color(theme::MUTED),
-                        );
-                    }
-                    for (row, (i, t)) in items
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, t)| !reserved.iter().any(|top| top.id == t.id))
-                        .take(10)
-                        .enumerate()
-                    {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.;
-                            ui.add_sized(
-                                [23., 58.],
-                                egui::Label::new(
-                                    RichText::new(format!("{:02}", row + 1))
-                                        .size(11.)
-                                        .color(theme::MUTED),
-                                ),
-                            );
-                            self.draw_track_row(ui, t, i, &items);
-                        });
-                    }
+                    self.home_rows(&mut list, section);
+                    ui.allocate_space(egui::vec2(left, list.min_rect().height()));
                 });
                 ui.vertical(|ui| {
                     ui.set_width(side);
@@ -819,11 +798,91 @@ impl App {
                                 .on_hover_text(t.title())
                                 .clicked()
                             {
-                                self.play_track(t.clone(), tracks.clone(), i);
+                                self.activate_row(t, tracks, i);
                             }
                         }
                     });
             });
         });
     }
+}
+
+impl App {
+    fn home_rows(&mut self, ui: &mut Ui, section: HomeSection) {
+        let page = match section {
+            HomeSection::Recommendations => &self.recs,
+            HomeSection::Popular => &self.home.popular,
+            HomeSection::ForYou => &self.for_you,
+        };
+        let items = page.items.clone();
+        if items.is_empty() {
+            if page.loading {
+                self.skeleton_tracks(ui, 4);
+            } else {
+                if let Some(error) = &page.error {
+                    ui.label(error);
+                    if ui.link("Повторить").clicked() {
+                        self.refresh_home();
+                    }
+                } else {
+                    ui.label("Треков пока нет");
+                }
+            }
+        }
+        ui.spacing_mut().item_spacing.y = 2.;
+        let (source, _) = self.featured_source();
+        let reserved = &source[..hero_count(source.len())];
+        if !items.is_empty()
+            && items
+                .iter()
+                .all(|t| reserved.iter().any(|top| top.id == t.id))
+        {
+            ui.label(RichText::new("Все треки этой подборки уже в карусели").color(theme::MUTED));
+        }
+        for (row, (i, t)) in items
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !reserved.iter().any(|top| top.id == t.id))
+            .take(10)
+            .enumerate()
+        {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.;
+                ui.add_sized(
+                    [23., 58.],
+                    egui::Label::new(
+                        RichText::new(format!("{:02}", row + 1))
+                            .size(11.)
+                            .color(theme::MUTED),
+                    ),
+                );
+                self.draw_track_row(ui, t, i, &items);
+            });
+        }
+    }
+}
+// Render just one list per frame. The outgoing page is swapped at zero opacity.
+fn slide(from: HomeSection, to: HomeSection, elapsed: f32) -> (HomeSection, f32, f32) {
+    let rank = |section| match section {
+        HomeSection::ForYou => 0,
+        HomeSection::Recommendations => 1,
+        HomeSection::Popular => 2,
+    };
+    let dir = if rank(to) > rank(from) { 1. } else { -1. };
+    if elapsed < 0.12 {
+        let t = smooth(elapsed / 0.12);
+        (from, -dir * 24. * t, 1. - t)
+    } else {
+        let t = smooth((elapsed - 0.12) / 0.20);
+        (to, dir * 32. * (1. - t), t)
+    }
+}
+#[test]
+fn home_slide_reverses_and_settles() {
+    use HomeSection::*;
+    assert!(slide(ForYou, Recommendations, 0.06).1 < 0.);
+    assert!(slide(ForYou, Recommendations, 0.2).1 > 0.);
+    assert!(slide(Popular, ForYou, 0.2).1 < 0.);
+    assert_eq!(slide(ForYou, Popular, 0.12).2, 0.);
+    assert_eq!(slide(ForYou, Popular, 0.4), (Popular, 0., 1.));
 }

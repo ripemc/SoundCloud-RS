@@ -361,7 +361,7 @@ impl App {
             }
         });
         if resp.clicked() || play_resp.clicked() {
-            self.play_track(track.clone(), context.snapshot(), index);
+            self.activate_row(track, context, index);
         }
     }
 
@@ -662,10 +662,10 @@ impl App {
             && !radio_resp.clicked()
             && !more.clicked()
         {
-            self.play_track(track.clone(), context.snapshot(), index);
+            self.activate_row(track, context, index);
         }
         if play_resp.clicked() {
-            self.play_track(track.clone(), context.snapshot(), index);
+            self.activate_row(track, context, index);
         }
         if like_resp.clicked() {
             self.toggle_like(track);
@@ -878,4 +878,34 @@ impl App {
     // ------------------------------------------------------------------
     // Modals
     // ------------------------------------------------------------------
+}
+
+impl App {
+    pub(super) fn activate_row(
+        &mut self,
+        track: &Track,
+        context: &(impl QueueSource + ?Sized),
+        index: usize,
+    ) {
+        if reuse_playback(
+            self.current_is(track.id),
+            self.audio.is_active(),
+            self.player.loading,
+        ) {
+            self.toggle_play();
+        } else {
+            self.play_track(track.clone(), context.snapshot(), index);
+        }
+    }
+}
+
+fn reuse_playback(current: bool, active: bool, loading: bool) -> bool {
+    current && (active || loading)
+}
+#[test]
+fn same_row_keeps_queue_until_playback_stops() {
+    assert!(reuse_playback(true, true, false));
+    assert!(reuse_playback(true, false, true));
+    assert!(!reuse_playback(true, false, false));
+    assert!(!reuse_playback(false, true, false));
 }

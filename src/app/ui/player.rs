@@ -346,14 +346,10 @@ impl App {
                         .max_rect(right_rect)
                         .layout(Layout::right_to_left(Align::Center)),
                     |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        let (base, extra) = volume_widths(side_w);
                         let mut vol = self.audio.volume();
-                        if volume_slider(
-                            ui,
-                            Id::unique("player-volume"),
-                            &mut vol,
-                            PLAYER_VOLUME_BASE_W,
-                            PLAYER_VOLUME_EXTRA_W,
-                        ) {
+                        if volume_slider(ui, Id::unique("player-volume"), &mut vol, base, extra) {
                             self.audio.set_volume(vol);
                             self.settings_dirty = true;
                         }
@@ -378,6 +374,22 @@ impl App {
                             }
                         }
                         radio.on_hover_text("Радио по треку");
+                        if icon_button(
+                            ui,
+                            icons::QUEUE,
+                            17.,
+                            if self.queue_open {
+                                theme::ACCENT
+                            } else {
+                                theme::MUTED
+                            },
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Очередь")
+                        .clicked()
+                        {
+                            self.queue_open = true;
+                        }
                     },
                 );
                 panel_ui.take_available_space();
@@ -477,4 +489,20 @@ impl App {
     // ------------------------------------------------------------------
     // Content pages
     // ------------------------------------------------------------------
+}
+
+// Leave space for speaker, radio, queue and their gaps, even at low volume.
+fn volume_widths(side: f32) -> (f32, f32) {
+    let available = side - 104.;
+    let base = PLAYER_VOLUME_BASE_W.min(available * 0.70);
+    (base, PLAYER_VOLUME_EXTRA_W.min(available - base))
+}
+#[test]
+fn volume_expansion_fits_beside_queue() {
+    for width in 200..=300 {
+        let (base, extra) = volume_widths(width as f32);
+        assert!(
+            base > 2. * VOLUME_RAIL_PAD && extra > 0. && base + extra + 104. <= width as f32 + 0.01
+        );
+    }
 }
