@@ -344,6 +344,17 @@ impl App {
         );
         let avatar_url = user.avatar_url.as_deref().map(upgrade_art_url);
         self.draw_cover_at(ui, avatar_rect, avatar_url.as_deref(), 58);
+        if ui
+            .interact(
+                avatar_rect,
+                ui.scope_id().with("zoom-avatar"),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            self.now.zoom = avatar_url.clone();
+        }
         let center = avatar_rect.center();
         ui.painter()
             .circle_stroke(center, avatar_size * 0.5 + 1.5, Stroke::new(3.0, theme::BG));
@@ -562,22 +573,34 @@ impl App {
         if *page >= pages {
             *page = pages - 1;
         }
-        let start = *page * cols;
-        let end = (start + cols).min(total);
+
         let row_start = ui.cursor().min;
         let animation = ui.scope_id().with(("album-motion", albums[0].id));
-        let motion = ui.ctx().data(|d| d.get_temp::<(Instant, f32)>(animation));
+        let motion = ui
+            .ctx()
+            .data(|d| d.get_temp::<(Instant, f32, usize)>(animation));
         let mut shift = 0.;
         let mut opacity = 1.;
-        if let Some((start, dir)) = motion {
+        if let Some((start, dir, old_page)) = motion {
             let t = (start.elapsed().as_secs_f32() / 0.38).min(1.);
-            let tail = (1. - t).powi(3);
-            shift = dir * 24. * tail;
-            opacity = 1. - tail;
+            if t < 0.35 && old_page < pages {
+                let u = t / 0.35;
+                shift = -dir * 28. * u * u;
+                opacity = 1. - u * u;
+            } else {
+                let tail = ((1. - t) / 0.65).clamp(0., 1.).powi(3);
+                shift = dir * 30. * tail;
+                opacity = 1. - tail;
+            }
             if t < 1. {
                 ui.ctx().request_repaint();
             }
         }
+        let visible_page = motion
+            .filter(|(at, _, old)| at.elapsed().as_secs_f32() < 0.133 && *old < pages)
+            .map_or(*page, |(_, _, old)| old);
+        let start = visible_page * cols;
+        let end = (start + cols).min(total);
         let available = ui.available_width();
         let gutter = if pages > 1 { 33. } else { 0. };
         let width = ((available - 2. * gutter - gap * (cols - 1) as f32) / cols as f32).min(card_w);
@@ -586,6 +609,9 @@ impl App {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(gap, 0.);
             ui.multiply_opacity(opacity);
+            if visible_page != *page {
+                ui.disable();
+            }
             ui.add_space(inset + shift);
             for p in &albums[start..end] {
                 self.draw_album_card(ui, p, width, expanded);
@@ -602,10 +628,14 @@ impl App {
                 }
                 let center = egui::pos2(cx, row_start.y + width * 0.5);
                 if showcase::hero_arrow(ui, animation.with(left), center, left) {
+                    let old_page = *page;
                     *page = if left { *page - 1 } else { *page + 1 };
                     *expanded = None;
                     ui.ctx().data_mut(|d| {
-                        d.insert_temp(animation, (Instant::now(), if left { -1_f32 } else { 1. }))
+                        d.insert_temp(
+                            animation,
+                            (Instant::now(), if left { -1_f32 } else { 1. }, old_page),
+                        )
                     });
                     ui.ctx().request_repaint();
                 }
@@ -655,6 +685,12 @@ impl App {
                             egui::StrokeKind::Inside,
                         );
                     }
+                    if cover_resp.secondary_clicked() {
+                        self.now.zoom = p.cover_url().map(upgrade_art_url);
+                    }
+                    cover_resp
+                        .clone()
+                        .on_hover_text("Открыть альбом · ПКМ — увеличить обложку");
                     if cover_resp.clicked() {
                         self.navigate(Route::Playlist(p.id));
                     }

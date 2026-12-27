@@ -221,6 +221,7 @@ impl App {
         let modal = egui::Modal::new(Id::unique("profile-editor"))
             .frame(theme::card().inner_margin(20).corner_radius(18))
             .show(ctx, |ui| {
+                super::now::modal_progress(ui);
                 ui.set_width(460f32.min(ctx.content_rect().width() - 72.));
                 if p.busy {
                     ui.disable();

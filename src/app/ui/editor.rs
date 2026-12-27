@@ -222,6 +222,7 @@ impl App {
                     .inner_margin(20),
             )
             .show(ctx, |ui| {
+                super::now::modal_progress(ui);
                 let bounds = ctx.content_rect();
                 ui.set_width((bounds.width() - 72.).clamp(300., 560.));
                 ui.visuals_mut().widgets.inactive.corner_radius = egui::CornerRadius::same(10);

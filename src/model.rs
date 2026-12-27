@@ -189,6 +189,8 @@ pub struct Track {
     #[serde(default)]
     pub full_duration: Option<u64>,
     #[serde(default)]
+    pub waveform_url: Option<Box<str>>,
+    #[serde(default)]
     pub artwork_url: Option<String>,
     #[serde(default)]
     pub permalink_url: Option<String>,

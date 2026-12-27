@@ -52,9 +52,17 @@ pub fn start(warp: Option<Arc<WarpManager>>) -> Result<SocketAddr> {
                 let Ok(listener) = TcpListener::from_std(listener) else {
                     return;
                 };
+                let mut generation = crate::routes::generation();
                 loop {
                     match listener.accept().await {
                         Ok((client, _)) => {
+                            let next = crate::routes::generation();
+                            if generation != next {
+                                generation = next;
+                                if let Ok(mut cache) = ip_cache.lock() {
+                                    cache.clear();
+                                }
+                            }
                             tokio::spawn(handle(client, ip_cache.clone(), warp.clone()));
                         }
                         Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -134,9 +142,10 @@ async fn serve(
             .await;
     }
     if let Some(warp) = warp {
-        match warp.prepare(&host, port, &hello).await {
-            Ok(stream) => return stream.attach(client).await,
-            Err(e) => eprintln!("WARP tunnel for {host}: {e:#}; falling back to direct"),
+        // The updates-only branch above must never fall back to another route.
+        let attempt = async { warp.prepare(&host, port, &hello).await?.ready().await };
+        if let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(3), attempt).await {
+            return stream.attach(client).await;
         }
     }
 

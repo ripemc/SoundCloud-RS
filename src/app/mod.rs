@@ -73,6 +73,7 @@ pub struct App {
     route_changed: Option<Instant>,
     editor: Option<ui::editor::Editor>,
     home: HomeState,
+    now: ui::now::Now,
     likes: Page<Track>,
     playlists: Page<Playlist>,
     my_tracks: Page<Track>,
@@ -280,6 +281,7 @@ impl App {
     }
 
     pub fn background_images(&mut self) -> impl Iterator<Item = egui::TextureId> + '_ {
+        self.now.release_art();
         self.images
             .background(self.player.track.as_deref().and_then(Track::cover_url));
         self.images.ids()
@@ -299,6 +301,7 @@ impl App {
         }
 
         self.ensure_visible_library(&ctx);
+        self.sync_now(&ctx);
         self.draw_player(ui);
         self.draw_top(ui);
         self.draw_content(ui);
@@ -309,6 +312,7 @@ impl App {
         self.draw_settings_window(&ctx);
         self.draw_net_check_window(&ctx);
         self.draw_queue_window(&ctx);
+        self.draw_now_windows(&ctx);
         self.draw_editor(&ctx);
         self.draw_profile_editor(&ctx);
         self.draw_toasts(&ctx);

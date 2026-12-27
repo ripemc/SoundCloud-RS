@@ -15,6 +15,7 @@ impl App {
     pub(super) fn logout_local(&mut self) {
         self.editor = None;
         self.profile = None;
+        self.now = Default::default();
         if let Some(mut s) = self.session.take() {
             s.zeroize();
         }

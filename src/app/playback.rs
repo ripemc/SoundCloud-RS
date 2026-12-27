@@ -180,6 +180,24 @@ impl App {
     }
 
     pub(super) fn prefetch_next(&mut self) {
+        // Avoid keeping a second CDM alive for 45s on a predictable transition.
+        if !self.shuffle && self.queue.len() > 1 && self.repeat != Repeat::One {
+            let next = self
+                .queue
+                .get(self.queue_pos + 1)
+                .or_else(|| (self.repeat == Repeat::All).then(|| &self.queue[0]));
+            if next.is_some_and(|t| {
+                t.media.as_ref().is_some_and(|m| {
+                    m.transcodings
+                        .iter()
+                        .any(|c| c.format.protocol == "ctr-encrypted-hls")
+                })
+            }) && self.audio.duration().saturating_sub(self.audio.position())
+                > Duration::from_secs(18)
+            {
+                return;
+            }
+        }
         self.prefetch_pending = false;
         self.prefetch_target = None;
         if self.repeat == Repeat::One || self.queue.len() < 2 {

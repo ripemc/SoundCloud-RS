@@ -324,6 +324,7 @@ fn worker_main(
         return;
     }
 
+    let mut media_duration = 0.0;
     let mut started = false;
     let mut paused = false;
     while !cancelled.load(Ordering::Acquire) {
@@ -383,7 +384,10 @@ fn worker_main(
             engine.pump();
             // The UI can read the last snapshot even if a COM call stalls.
             let position = engine.position().max(0.0);
-            let duration = engine.duration().max(0.0);
+            if media_duration <= 0. {
+                media_duration = engine.duration().max(0.0);
+            }
+            let duration = media_duration;
             let was_paused = paused;
             paused = engine.is_paused();
             let finished = engine.is_finished();
@@ -416,9 +420,9 @@ fn worker_main(
 
 fn poll_delay(paused: bool, background: bool) -> Duration {
     Duration::from_millis(if paused {
-        300
+        500
     } else if background {
-        100
+        220
     } else {
         15
     })

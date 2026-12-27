@@ -676,6 +676,16 @@ impl WarpManager {
         manager
     }
 
+    pub(crate) fn network_changed(&self) {
+        if let Ok(mut cache) = self.dns_cache.lock() {
+            cache.clear();
+        }
+        let old = self.engine.write().ok().and_then(|mut slot| slot.take());
+        if let Some(old) = old {
+            old.stop();
+        }
+    }
+
     pub fn status_text(&self) -> String {
         self.status.lock().map(|s| s.clone()).unwrap_or_default()
     }
@@ -743,18 +753,36 @@ impl WarpManager {
         tx.send(hello.to_vec())
             .await
             .map_err(|_| anyhow!("WARP stream closed"))?;
-        Ok(WarpTunnelStream { tx, rx })
+        Ok(WarpTunnelStream {
+            tx,
+            rx,
+            first: None,
+        })
     }
 }
 
 pub struct WarpTunnelStream {
+    first: Option<Vec<u8>>,
     tx: tokio::sync::mpsc::Sender<Vec<u8>>,
     rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
 }
 
 impl WarpTunnelStream {
+    // Wait for a real response before committing the downstream connection.
+    pub(crate) async fn ready(mut self) -> Result<Self> {
+        while let Some(bytes) = self.rx.recv().await {
+            if !bytes.is_empty() {
+                self.first = Some(bytes);
+                return Ok(self);
+            }
+        }
+        bail!("WARP stream closed before first response")
+    }
     pub async fn attach(self, client: &mut TcpStream) -> Result<()> {
-        let WarpTunnelStream { tx, mut rx } = self;
+        let WarpTunnelStream { tx, mut rx, first } = self;
+        if let Some(data) = first {
+            client.write_all(&data).await?;
+        }
         let (mut cr, mut cw) = client.split();
         let to_tunnel = async move {
             let mut buf = [0u8; 16 * 1024];
@@ -854,11 +882,17 @@ fn manager_loop(manager: Arc<WarpManager>, path: PathBuf) {
 
         loop {
             std::thread::sleep(Duration::from_secs(5));
+            if manager.engine_handle().is_none() {
+                break;
+            }
             if engine.is_up() {
                 continue;
             }
             let mut recovered = false;
             for _ in 0..24 {
+                if manager.engine_handle().is_none() {
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(500));
                 if engine.is_up() {
                     recovered = true;
@@ -1068,4 +1102,21 @@ fn registration_migration_and_protection_failure() {
     std::fs::write(&path, b"broken").unwrap();
     assert!(load_registration(&path).is_err());
     std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn closed_tunnel_is_not_ready() {
+    let (tx, _outbound) = tokio::sync::mpsc::channel(1);
+    let (inbound, rx) = tokio::sync::mpsc::channel(1);
+    drop(inbound);
+    assert!(
+        WarpTunnelStream {
+            tx,
+            rx,
+            first: None
+        }
+        .ready()
+        .await
+        .is_err()
+    );
 }

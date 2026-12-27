@@ -10,6 +10,29 @@ impl App {
                 continue;
             }
             match ev {
+                AppEvent::RouteChanged => {
+                    self.images.retry_failed();
+                    self.now.recover();
+                    if self.net_check.as_ref().is_some_and(|r| r.failures() > 0)
+                        && !self.net_check_running
+                    {
+                        self.start_net_check(false);
+                    }
+                    if matches!(self.route, Route::Home)
+                        && self.home.popular.error.is_some()
+                        && !self.home.popular.loading
+                    {
+                        self.refresh_home();
+                    }
+                    if matches!(self.route, Route::Search)
+                        && !self.search.loading_any()
+                        && (self.search.tracks.error.is_some()
+                            || self.search.users.error.is_some()
+                            || self.search.playlists.error.is_some())
+                    {
+                        self.trigger_search();
+                    }
+                }
                 event @ (AppEvent::Popular { .. } | AppEvent::SearchTracks { .. }) => {
                     if let Some(error) =
                         apply_tracks(event, self.home_seq, &mut self.home, &mut self.search)

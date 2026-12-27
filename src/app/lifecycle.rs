@@ -60,6 +60,7 @@ impl App {
             editor: None,
             profile: None,
             home: HomeState::default(),
+            now: Default::default(),
             likes: Page::default(),
             playlists: Page::default(),
             my_tracks: Page::default(),

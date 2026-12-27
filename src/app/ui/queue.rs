@@ -11,6 +11,7 @@ impl App {
         let modal = egui::Modal::new(Id::unique("queue-modal"))
             .frame(theme::card())
             .show(ctx, |ui| {
+                super::now::modal_progress(ui);
                 ui.set_width(500.0);
                 ui.horizontal(|ui| {
                     ui.label(
@@ -138,6 +139,7 @@ impl App {
             )
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
+                super::now::modal_progress(ui);
                 ui.set_max_width(380.0);
                 for toast in &self.toasts {
                     let (fill, icon, color) = match toast.kind {

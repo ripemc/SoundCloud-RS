@@ -32,7 +32,7 @@ impl App {
                 let gap = 8.0;
                 let side_w = ((group_w - 360.0) * 0.5).clamp(200.0, 300.0);
                 let center_w = (group_w - side_w * 2.0 - gap * 2.0).max(180.0);
-                let title_w = (side_w - 140.0).clamp(60.0, 200.0);
+                let title_w = (side_w - 158.0).clamp(42.0, 200.0);
                 let left_rect = Rect::from_min_size(egui::pos2(gx, top), Vec2::new(side_w, h));
                 let center_rect =
                     Rect::from_min_size(egui::pos2(gx + side_w + gap, top), Vec2::new(center_w, h));
@@ -338,6 +338,43 @@ impl App {
                         );
                     },
                 );
+                let expand = Rect::from_center_size(
+                    egui::pos2((left_rect.right() + transport_rect.left()) * 0.5, axis),
+                    Vec2::splat(30.),
+                );
+                let button = ui
+                    .interact(expand, Id::unique("show-player"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Экран воспроизведения");
+                ui.painter().text(
+                    expand.center(),
+                    Align2::CENTER_CENTER,
+                    icons::WAVE_SINE,
+                    FontId::proportional(20.),
+                    if button.hovered() || self.now.open {
+                        theme::ACCENT
+                    } else {
+                        theme::MUTED
+                    },
+                );
+                if button.clicked() && has_track {
+                    self.now.open = !self.now.open;
+                }
+                if has_track
+                    && ui
+                        .interact(
+                            Rect::from_center_size(
+                                egui::pos2(left_rect.left() + 27., axis),
+                                Vec2::splat(54.),
+                            ),
+                            Id::unique("show-player-cover"),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                {
+                    self.now.open = !self.now.open;
+                }
                 self.draw_progress(&mut ui, bar);
 
                 // Right: volume
@@ -463,6 +500,7 @@ impl App {
             );
         }
         if t > 0.01 {
+            self.hover_wave(ui, bar, t, x);
             ui.painter().circle_filled(
                 egui::pos2(x, top + line_h * 0.5),
                 3.0 + 1.5 * t,

@@ -13,6 +13,7 @@ impl App {
         let modal = egui::Modal::new(Id::unique("login-modal"))
             .frame(theme::card())
             .show(ctx, |ui| {
+                super::now::modal_progress(ui);
                 ui.set_width(440.0);
                 ui.horizontal(|ui| {
                     ui.label(
@@ -163,7 +164,12 @@ impl App {
     }
 
     pub(in crate::app) fn draw_settings_window(&mut self, ctx: &egui::Context) {
-        if !self.settings_open {
+        let fade =
+            ctx.animate_bool_with_time(Id::unique("settings-appearance"), self.settings_open, 0.20);
+        if fade <= 0. && !self.settings_open {
+            return;
+        }
+        if !self.settings_open && self.panel_draft.is_some() {
             return;
         }
         let mut close = false;
@@ -172,8 +178,18 @@ impl App {
         let w = (screen.x - 68.).clamp(390., 872.);
         let h = (screen.y - 68.).clamp(300., 532.);
         let modal = egui::Modal::new(Id::unique("settings-modal"))
-            .frame(theme::card().inner_margin(20).corner_radius(18.))
+            .backdrop_color(Color32::from_black_alpha((105. * fade) as u8))
+            .frame(
+                theme::card()
+                    .inner_margin(20)
+                    .corner_radius(18.)
+                    .multiply_with_opacity(fade),
+            )
             .show(ctx, |ui| {
+                ui.multiply_opacity(fade);
+                if !self.settings_open {
+                    ui.disable();
+                }
                 ui.set_width(w);
                 ui.set_min_height(h);
                 ui.spacing_mut().button_padding = Vec2::new(14., 8.);
@@ -314,7 +330,7 @@ impl App {
                     self.settings_info(ui, w);
                 }
             });
-        if close || modal.backdrop_response.clicked() {
+        if self.settings_open && (close || modal.backdrop_response.clicked()) {
             if self.hotkey_draft.take().is_none() {
                 self.settings_open = false;
                 self.settings_dirty = true;
@@ -526,6 +542,7 @@ impl App {
             )
             .frame(theme::card())
             .show(ctx, |ui| {
+                super::now::modal_progress(ui);
                 ui.set_width(content_w);
                 ui.horizontal(|ui| {
                     ui.label(

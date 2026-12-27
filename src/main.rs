@@ -31,6 +31,7 @@ mod playlist;
 mod playready;
 mod playready_win;
 mod profile;
+mod routes;
 mod secure;
 mod shell;
 mod smtc;

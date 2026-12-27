@@ -229,6 +229,7 @@ struct Identity {
 #[derive(Clone)]
 pub struct ApiClient {
     http: Arc<RwLock<Client>>,
+    route: tokio::sync::watch::Sender<u64>,
     rebuilt: Arc<tokio::sync::Mutex<Option<std::time::Instant>>>,
     client_id: Arc<RwLock<String>>,
     identity: Arc<RwLock<Identity>>,
@@ -262,6 +263,7 @@ impl ApiClient {
         Ok(Self {
             http: Arc::new(RwLock::new(http)),
             rebuilt: Default::default(),
+            route: tokio::sync::watch::channel(0).0,
             client_id: Arc::new(RwLock::new(normalize_client_id(client_id))),
             identity: Default::default(),
             fast_like: Arc::new(RwLock::new(None)),
@@ -304,9 +306,20 @@ impl ApiClient {
     }
 
     // Only failed reads initiate recovery. Keep identity, route and active streams intact.
-    async fn recover_transport(&self) {
+    pub(crate) async fn route_changed(&self) {
+        if let Some(w) = &self.warp {
+            w.network_changed();
+        }
+        crate::routes::invalidate_addresses();
+        self.replace_transport(true).await;
+        self.route.send_modify(|n| *n = n.wrapping_add(1));
+    }
+    pub(crate) async fn recover_transport(&self) {
+        self.replace_transport(false).await
+    }
+    async fn replace_transport(&self, force: bool) {
         let mut last = self.rebuilt.lock().await;
-        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(8)) {
+        if !force && last.is_some_and(|t| t.elapsed() < Duration::from_secs(8)) {
             return;
         }
         let proxy = self.proxy_url.clone();
@@ -1064,7 +1077,10 @@ impl ApiClient {
         self.get_json_url(url.as_str()).await
     }
 
-    async fn get_json_url<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
+    pub(crate) async fn get_json_url<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+    ) -> Result<T> {
         self.read_json(url, true).await
     }
 
@@ -1077,10 +1093,12 @@ impl ApiClient {
         url: &str,
         authorized: bool,
     ) -> Result<T> {
-        match self
-            .get_json_once(url, authorized, Duration::from_secs(10))
-            .await
-        {
+        let mut route = self.route.subscribe();
+        let initial = tokio::select! {
+            result=self.get_json_once(url,authorized,Duration::from_secs(10))=>result,
+            _=route.changed()=>return self.get_json_once(url,authorized,Duration::from_secs(20)).await,
+        };
+        match initial {
             Err(e) if retry_read(&e) => {
                 if status_of(&e).is_none() {
                     self.recover_transport().await;
@@ -1511,4 +1529,36 @@ async fn broken_connection_retries_once_on_same_local_proxy() {
     server.abort();
     let _ = server.await;
     assert_eq!(rx.len(), 2);
+}
+
+#[tokio::test]
+async fn route_change_interrupts_a_stalled_read() {
+    use tokio::time::{Duration, timeout};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut api = ApiClient::new("test".into(), false, None).unwrap();
+    api.proxy_url = Some(format!("http://{}", listener.local_addr().unwrap()));
+    *api.http.write().unwrap() = ApiClient::build_http(api.proxy_url.as_deref()).unwrap();
+    let other = api.clone();
+    let task = tokio::spawn(async move {
+        other
+            .get_json_url_anonymous::<serde_json::Value>("https://api-v2.soundcloud.com/test")
+            .await
+    });
+    let (_stalled, _) = timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    api.route_changed().await;
+    let (fresh, _) = timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(fresh);
+    assert!(
+        timeout(Duration::from_secs(3), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
 }

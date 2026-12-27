@@ -2,6 +2,7 @@ mod artist;
 mod dialogs;
 pub(super) mod editor;
 mod home;
+pub(super) mod now;
 mod player;
 mod playlists;
 pub(super) mod profile;
@@ -647,6 +648,13 @@ impl App {
                 if self.panel_draft.is_some() {
                     ui.disable();
                 }
+                if self.now_panel(ui) {
+                    return;
+                }
+                let mut page = ui.new_child(
+                    egui::UiBuilder::new().max_rect(ui.max_rect().intersect(ui.clip_rect())),
+                );
+                let ui = &mut page;
                 showcase::fade(ui, self.route_changed);
                 match self.route.clone() {
                     Route::Home => self.draw_home(ui),

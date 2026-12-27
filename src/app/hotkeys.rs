@@ -70,6 +70,8 @@ impl App {
             || self.login.open
             || self.net_check_open
             || self.queue_open
+            || self.now.show
+            || self.now.zoom.is_some()
             || self.editor.is_some()
             || ctx.text_edit_focused()
         {

@@ -128,6 +128,7 @@ impl App {
         self.nav.push(self.route.clone());
     }
     pub(super) fn navigate(&mut self, route: Route) {
+        self.now.open = false;
         if self.route.same(&route) {
             return;
         }
@@ -137,6 +138,10 @@ impl App {
     }
 
     pub(super) fn back(&mut self) {
+        if self.now.open {
+            self.now.open = false;
+            return;
+        }
         if let Some(route) = self.nav.pop() {
             self.route = route;
             self.ensure_route();

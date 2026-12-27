@@ -110,6 +110,7 @@ fn library_rows_release_large_lists_and_keep_metadata() {
 }
 
 pub enum AppEvent {
+    RouteChanged,
     ArtistTracks {
         seq: u64,
         append: bool,
@@ -306,10 +307,16 @@ impl Backend {
     ) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
+            .thread_keep_alive(Duration::from_secs(3))
             .thread_name("sc-net")
             .enable_all()
             .build()
             .context("start network runtime")?;
+        let events = EventSink { tx, ctx, epoch: 0 };
+        let sink = events.clone();
+        rt.spawn(crate::routes::monitor(api.clone(), move || {
+            sink.send(AppEvent::RouteChanged);
+        }));
         Ok(Self {
             rt,
             api,
@@ -318,7 +325,7 @@ impl Backend {
             release_tasks: Vec::new(),
             search_tasks: Default::default(),
             browser_task: None,
-            sink: EventSink { tx, ctx, epoch: 0 },
+            sink: events,
             paths,
             download_sem: Arc::new(Semaphore::new(1)),
             image_sem: Arc::new(Semaphore::new(3)),
@@ -951,7 +958,8 @@ impl Backend {
                 // Retry a transient transport failure once. Never replay
                 // account operations, HTTP denials, local I/O or size errors.
                 if first.as_ref().is_err_and(transient_audio_error) {
-                    tokio::time::sleep(Duration::from_millis(650)).await;
+                    api.recover_transport().await;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
                     tx.send(AppEvent::TrackDownloading { id });
                     download_track(&api, &track, &paths.audio, &tx, &store_path, seq).await
                 } else {
@@ -1139,6 +1147,13 @@ fn mirror_only_for_primary_artwork() {
 }
 
 fn decode_image(bytes: Vec<u8>) -> Result<egui::ColorImage> {
+    decode_sized(bytes, 160)
+}
+pub(crate) async fn player_art(api: &ApiClient, url: &str) -> Result<egui::ColorImage> {
+    let bytes = fetch_image_bytes(api, url).await?;
+    tokio::task::spawn_blocking(move || decode_sized(bytes, 500)).await?
+}
+fn decode_sized(bytes: Vec<u8>, limit: u32) -> Result<egui::ColorImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
@@ -1148,8 +1163,8 @@ fn decode_image(bytes: Vec<u8>) -> Result<egui::ColorImage> {
     let img = reader.decode().context("decode image")?;
     // SoundCloud often returns 100px covers. Let linear GPU sampling scale
     // them at draw time instead of allocating an upscaled CPU bitmap.
-    let thumb = if img.width() > 160 || img.height() > 160 {
-        img.thumbnail(160, 160)
+    let thumb = if img.width() > limit || img.height() > limit {
+        img.thumbnail(limit, limit)
     } else {
         img
     };
@@ -1235,6 +1250,10 @@ async fn download_track(
     }
     if cached {
         return Ok((dest, None));
+    }
+    #[cfg(feature = "playback-bench")]
+    if std::env::var_os("SC_BENCH_CACHE_ONLY").is_some() {
+        anyhow::bail!("missing local audio file");
     }
     let part = dest.with_extension("part");
     let _ = tokio::fs::remove_file(&part).await;
@@ -1409,6 +1428,10 @@ async fn download_playready_hls(
     if let Some(pssh) = cached_pssh {
         let ready = prepare_cached(pssh, dest, tx, store_path).await?;
         return license_player(api, src, dest, ready).await;
+    }
+    #[cfg(feature = "playback-bench")]
+    if std::env::var_os("SC_BENCH_CACHE_ONLY").is_some() {
+        anyhow::bail!("missing local protected file");
     }
     let (init_bytes, segments, pssh) = {
         let mut playlist_url = url::Url::parse(&src.url)?;

@@ -104,6 +104,13 @@ impl App {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(154.0), Sense::hover());
             self.draw_cover_at(ui, rect, p.cover_url(), 16);
+            if ui
+                .interact(rect, ui.scope_id().with("album-zoom"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.now.zoom = p.cover_url().map(upgrade_art_url);
+            }
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 ui.add(
