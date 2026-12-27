@@ -1,12 +1,55 @@
 use super::*;
+const SEEK_HEIGHT: f32 = 14.;
+const WAVE_EXTRA: f32 = 34.;
+
+fn ease(t: f32) -> f32 {
+    t * t * (3. - 2. * t)
+}
+fn progress_id() -> Id {
+    Id::unique("player-progress")
+}
+
 impl App {
-    pub(in crate::app) fn draw_player(&mut self, ui: &mut Ui) {
+    pub(in crate::app) fn draw_player(&mut self, ui: &mut Ui) -> f32 {
+        let base = self
+            .panel_draft
+            .map_or(self.settings.player_height, |v| v[1]);
+        let editing = self.panel_draft.is_some();
+        let dragging = self.player.seek_drag.is_some();
+        let ctx = ui.ctx();
+        let mut area = ui.available_rect_before_wrap();
+        area.min.y = area.bottom() - base;
+        let over = !editing
+            && (dragging
+                || ui.rect_contains_pointer(area)
+                || ctx
+                    .read_response(Id::unique("player-background"))
+                    .is_some_and(|r| ui.rect_contains_pointer(r.rect)));
+        let lift = ease(ctx.animate_bool_with_time(Id::unique("player-lift"), over, 0.22));
+        // Use the previous hit area to keep the strip open as the pointer moves up.
+        let seeking = !editing
+            && (dragging
+                || ctx
+                    .read_response(progress_id())
+                    .is_some_and(|r| r.hovered() || r.dragged()));
+        let wave = ease(ctx.animate_bool_with_time(
+            Id::unique("player-wave"),
+            seeking && !self.now.samples().is_empty() && self.player.track.is_some(),
+            0.26,
+        ));
+        let wave = if editing || self.now.samples().is_empty() {
+            0.
+        } else {
+            wave
+        };
+        let height = if editing {
+            base
+        } else {
+            base + 8. * lift + WAVE_EXTRA * wave
+        };
         let panel = egui::Panel::bottom("playerbar")
             .resizable(false)
-            .exact_size(
-                self.panel_draft
-                    .map_or(self.settings.player_height, |v| v[1]),
-            )
+            .exact_size(height)
             .show_separator_line(false)
             .frame(
                 Frame::NONE
@@ -27,7 +70,7 @@ impl App {
                 let mut bar = bounds;
                 bar.min.y += 10.;
                 let mut ui = panel_ui.new_child(egui::UiBuilder::new().max_rect(bar));
-                let h = bar.height();
+                let h = bar.height() - WAVE_EXTRA * wave;
                 let group_w = (bar.width() - 24.0).max(600.0);
                 let gx = bar.center().x - group_w * 0.5;
                 let top = bar.min.y - 5.0;
@@ -356,7 +399,7 @@ impl App {
                         ),
                     );
                 }
-                self.draw_progress(&mut ui, bar);
+                self.draw_progress(&mut ui, bar, wave);
 
                 // Right: volume
                 ui.scope_builder(
@@ -437,23 +480,20 @@ impl App {
                 panel_ui.take_available_space();
             });
         Self::panel_handle(&mut self.panel_draft, ui, panel.response.rect, 1);
+        panel.response.rect.height()
     }
 
-    /// Full-width seek line on the bottom edge. It grows on hover and never affects
-    /// the layout above it; the times still live on the player axis.
-    pub(super) fn draw_progress(&mut self, ui: &mut Ui, bar: Rect) {
-        let id = ui.scope_id().with("player-progress");
-        let hit = Rect::from_min_max(
-            egui::pos2(bar.left(), bar.bottom() - 14.0),
-            egui::pos2(bar.right(), bar.bottom()),
-        );
+    fn draw_progress(&mut self, ui: &mut Ui, bar: Rect, wave: f32) {
+        let id = progress_id();
+        let mut hit = bar;
+        hit.min.y = bar.bottom() - SEEK_HEIGHT - WAVE_EXTRA * wave;
         let resp = ui.interact(hit, id, Sense::click_and_drag());
         let has_track = self.player.track.is_some();
         let hovered = resp.hovered() || resp.dragged() || self.player.seek_drag.is_some();
         let t = ui
             .ctx()
             .animate_bool_with_time(id.with("grow"), hovered, 0.12);
-        let line_h = 3.0 + 6.0 * t;
+        let line_h = egui::lerp(3.0 + 4.0 * t..=2., wave);
         let top = bar.bottom() - line_h;
         let rail = Rect::from_min_max(
             egui::pos2(bar.left(), top),
@@ -504,11 +544,24 @@ impl App {
                 theme::ACCENT.gamma_multiply((x - edge) * scale),
             );
         }
+        if wave > 0.01 {
+            let cursor = ui
+                .input(|i| i.pointer.latest_pos())
+                .map_or(x, |p| p.x.clamp(hit.left(), hit.right()));
+            super::waveform::paint(
+                ui,
+                hit,
+                self.now.samples(),
+                x,
+                cursor,
+                wave,
+                Duration::from_secs_f64(duration),
+            );
+        }
         if t > 0.01 {
-            self.hover_wave(ui, bar, t, x);
             ui.painter().circle_filled(
-                egui::pos2(x, top + line_h * 0.5),
-                3.0 + 1.5 * t,
+                egui::pos2(x, top + line_h * 0.5 - 3. * wave),
+                (3.0 + 1.5 * t) * t,
                 Color32::WHITE,
             );
         }

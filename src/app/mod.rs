@@ -312,7 +312,7 @@ impl App {
 
         self.ensure_visible_library(&ctx);
         self.sync_now(&ctx);
-        self.draw_player(ui);
+        let bar_height = self.draw_player(ui);
         self.draw_top(ui);
         self.draw_content(ui);
         self.draw_like_status_overlay(&ctx);
@@ -325,7 +325,7 @@ impl App {
         self.draw_now_windows(&ctx);
         self.draw_editor(&ctx);
         self.draw_profile_editor(&ctx);
-        self.draw_toasts(&ctx);
+        self.draw_toasts(&ctx, bar_height);
         self.draw_update(&ctx);
         #[cfg(feature = "playback-bench")]
         if self.logic_frames == 1 || self.logic_frames == 6 || self.logic_frames == 60 {

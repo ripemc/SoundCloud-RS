@@ -153,6 +153,14 @@ impl Drop for Now {
     }
 }
 impl Now {
+    pub(super) fn samples(&self) -> &[u8] {
+        &self.wave
+    }
+    #[cfg(test)]
+    pub(in crate::app) fn set_test_samples(&mut self, samples: Vec<u8>) {
+        self.wave = samples;
+    }
+
     fn switch_track(&mut self, id: u64) {
         if self.id == id {
             return;
@@ -312,28 +320,6 @@ impl App {
                     }
                 }
             }
-        }
-    }
-    pub(super) fn hover_wave(&self, ui: &Ui, bar: Rect, t: f32, x: f32) {
-        let wave = &self.now.wave;
-        if wave.is_empty() {
-            return;
-        }
-        let painter = ui.painter();
-        let count = (bar.width() / 3.).clamp(1., 800.) as usize;
-        let y = bar.bottom() - 10.;
-        for i in 0..count {
-            let f = (i as f32 + 0.5) / count as f32;
-            let px = bar.left() + bar.width() * f;
-            let lo = i * wave.len() / count;
-            let hi = ((i + 1) * wave.len() / count).max(lo + 1);
-            let peak = wave[lo..hi].iter().copied().max().unwrap_or_default() as f32 / 255.;
-            let height = (2. + peak * (bar.height() * 0.22).clamp(8., 24.)) * t;
-            let color = if px <= x { theme::ACCENT } else { theme::TEXT };
-            painter.line_segment(
-                [egui::pos2(px, y), egui::pos2(px, y - height)],
-                Stroke::new(2., color.gamma_multiply(0.82 * t)),
-            );
         }
     }
     fn large_art(&mut self, ui: &Ui, url: &str) -> Option<egui::TextureHandle> {

@@ -378,3 +378,83 @@ fn home_scroll_and_player_overlay_preserve_visible_tracks() {
     drop(app);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn waveform_lifts_controls_and_keeps_seek_linear() {
+    let (root, ctx, mut app) = ui_fixture();
+    app.settings.player_height = 80.;
+    app.player.track = Some(Rc::new(Track {
+        id: 42,
+        title: "Example".into(),
+        duration: Some(200_000),
+        ..Default::default()
+    }));
+    let frame = |app: &mut App, x: f32, y: f32, pressed: Option<bool>| {
+        let pos = egui::pos2(x, y);
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        if let Some(pressed) = pressed {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        let mut height = 0.;
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(920., 600.),
+                )),
+                events,
+                predicted_dt: 1. / 30.,
+                ..Default::default()
+            },
+            |ui| height = app.draw_player(ui),
+        );
+        let text = out
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (height, text)
+    };
+    let settle = |app: &mut App, x, y| {
+        for _ in 0..15 {
+            frame(app, x, y, None);
+        }
+        frame(app, x, y, None)
+    };
+    let base = settle(&mut app, 460., 200.).0;
+    let raised = settle(&mut app, 460., 565.).0;
+    assert!((raised - base - 8.).abs() < 1.);
+    assert_eq!(settle(&mut app, 460., 597.).0, raised);
+    app.now.set_test_samples(vec![32, 192, 50, 255]);
+    let (expanded, labels) = settle(&mut app, 460., 597.);
+    assert!((expanded - raised - 34.).abs() < 1., "{expanded} {raised}");
+    assert!(labels.iter().any(|t| t == "1:40"), "{labels:?}");
+    assert_eq!(settle(&mut app, 460., 565.).0, expanded);
+    let wave = ctx
+        .read_response(Id::unique("player-progress"))
+        .unwrap()
+        .rect;
+    let caption = ctx.read_response(Id::unique("now-caption")).unwrap().rect;
+    assert!(caption.bottom() < wave.top());
+    assert!(caption.center().y + 27. < wave.top());
+    frame(&mut app, 460., 565., Some(true));
+    frame(&mut app, 690., 540., None);
+    let preview = app.player.seek_drag.unwrap();
+    assert!((preview - 150.).abs() < 0.25, "{preview}");
+    frame(&mut app, 690., 540., Some(false));
+    assert!(app.player.seek_drag.is_none() && !app.now.open);
+    assert_eq!(settle(&mut app, 460., 200.).0, base);
+    app.panel_draft = Some([64., 80.]);
+    assert_eq!(settle(&mut app, 460., 597.).0, base);
+    assert_eq!(app.settings.player_height, 80.);
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
+}

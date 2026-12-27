@@ -127,16 +127,13 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn draw_toasts(&mut self, ctx: &egui::Context) {
+    pub(in crate::app) fn draw_toasts(&mut self, ctx: &egui::Context, bar_height: f32) {
         if self.toasts.is_empty() {
             return;
         }
 
         egui::Area::new(Id::unique("toasts"))
-            .anchor(
-                Align2::RIGHT_BOTTOM,
-                Vec2::new(-20.0, -self.settings.player_height - 8.),
-            )
+            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-20.0, -bar_height - 8.))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 super::now::modal_progress(ui);

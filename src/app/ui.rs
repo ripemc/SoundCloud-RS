@@ -13,6 +13,7 @@ pub(in crate::app) mod settings;
 mod showcase;
 mod subscriptions;
 mod tracks;
+mod waveform;
 use super::*;
 use crate::icons;
 
