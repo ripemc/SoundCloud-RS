@@ -1,4 +1,4 @@
-# Third-party notices · SoundCloud RS 0.1.0
+# Third-party notices · SoundCloud RS 0.1.2
 
 Windows x64, default features. Includes build dependencies. License expressions are from Cargo metadata. Package links provide the corresponding original source, including the unmodified MPL-2.0 components of Symphonia.
 

@@ -89,6 +89,7 @@ impl App {
             updates: Default::default(),
             settings_tab: 0,
             settings_open: false,
+            surprise: Default::default(),
             net_check: None,
             net_check_running: false,
             net_check_open: false,
@@ -107,6 +108,7 @@ impl App {
             cache_size: None,
             minimized_at: None,
             queue_seq: PlaybackGeneration::default(),
+            tail: None,
             radio_seq: PlaybackGeneration::default(),
             window_style_applied: false,
             logic_frames: 0,
@@ -214,7 +216,7 @@ impl Drop for App {
 }
 
 #[cfg(test)]
-fn ui_fixture() -> (PathBuf, egui::Context, App) {
+pub(super) fn ui_fixture() -> (PathBuf, egui::Context, App) {
     let root = std::env::temp_dir().join(format!(
         "sc-ui-{}-{}",
         std::process::id(),
@@ -455,6 +457,77 @@ fn waveform_lifts_controls_and_keeps_seek_linear() {
     app.panel_draft = Some([64., 80.]);
     assert_eq!(settle(&mut app, 460., 597.).0, base);
     assert_eq!(app.settings.player_height, 80.);
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn local_settings_surprise() {
+    use egui::Key::*;
+    let (root, ctx, mut app) = ui_fixture();
+    let run = |app: &mut App, keys: &[egui::Key]| {
+        let events = keys
+            .iter()
+            .flat_map(|&key| {
+                [true, false].map(move |pressed| egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                })
+            })
+            .collect();
+        ctx.run_ui(
+            egui::RawInput {
+                focused: true,
+                events,
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 640.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                app.surprise_input(ui.ctx());
+                app.draw_content(ui);
+                app.draw_settings_window(ui.ctx());
+                app.surprise.notice(ui.ctx(), 64.);
+            },
+        )
+    };
+    let code = [R, E, D, F, K, L, F];
+    let shown = |out: &egui::FullOutput| {
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Успешно"))
+    };
+    assert!(!shown(&run(&mut app, &code)));
+    app.settings_open = true;
+    assert!(!shown(&run(&mut app, &code[..3])));
+    app.settings_open = false;
+    run(&mut app, &[]);
+    app.settings_open = true;
+    assert!(!shown(&run(&mut app, &code[3..])));
+    let on = run(&mut app, &code);
+    std::thread::sleep(Duration::from_millis(55));
+    assert!(shown(&run(&mut app, &[])));
+    assert!(
+        on.textures_delta
+            .set
+            .iter()
+            .any(|(_, delta)| delta.iter().any(|change| change.image.size() == [736, 920]))
+    );
+    app.surprise.release();
+    assert!(
+        run(&mut app, &[])
+            .textures_delta
+            .set
+            .iter()
+            .any(|(_, d)| d.iter().any(|change| change.image.size() == [736, 920]))
+    );
+    let off = run(&mut app, &code);
+    assert!(!off.textures_delta.free.is_empty());
     drop(app);
     std::fs::remove_dir_all(root).unwrap();
 }

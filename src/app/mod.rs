@@ -107,6 +107,7 @@ pub struct App {
     profile: Option<ui::profile::Profile>,
     settings_tab: usize,
     settings_open: bool,
+    surprise: ui::Surprise,
     net_check: Option<crate::netcheck::NetReport>,
     net_check_running: bool,
     net_check_open: bool,
@@ -126,6 +127,7 @@ pub struct App {
     cache_size: Option<u64>,
     minimized_at: Option<Instant>,
     queue_seq: PlaybackGeneration,
+    tail: Option<playback::PendingTail>,
     radio_seq: PlaybackGeneration,
     window_style_applied: bool,
     logic_frames: u64,
@@ -292,6 +294,7 @@ impl App {
     }
     pub fn background_images(&mut self) -> impl Iterator<Item = egui::TextureId> + '_ {
         self.now.release_art();
+        self.surprise.release();
         self.images
             .background(self.player.track.as_deref().and_then(Track::cover_url));
         self.images.ids()
@@ -310,6 +313,7 @@ impl App {
             self.clipboard_input(&ctx);
         }
 
+        self.surprise_input(&ctx);
         self.ensure_visible_library(&ctx);
         self.sync_now(&ctx);
         let bar_height = self.draw_player(ui);
@@ -320,6 +324,7 @@ impl App {
         self.draw_panel_editor(&ctx);
         self.draw_login_window(&ctx);
         self.draw_settings_window(&ctx);
+        self.surprise.notice(&ctx, self.settings.top_height);
         self.draw_net_check_window(&ctx);
         self.draw_queue_window(&ctx);
         self.draw_now_windows(&ctx);

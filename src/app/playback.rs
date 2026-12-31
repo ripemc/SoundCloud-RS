@@ -44,8 +44,42 @@ fn playlist_starts_before_tail_and_preserves_order() {
     assert_eq!(tail.iter().map(|t| t.id).collect::<Vec<_>>(), [4, 5]);
     assert!(split_queue_head(&mut tracks).is_none());
 }
+pub(super) struct PendingTail {
+    epoch: u64,
+    next_auto: Option<bool>,
+}
 impl App {
+    pub(super) fn tail_loading(&self) -> bool {
+        self.tail
+            .as_ref()
+            .is_some_and(|tail| tail.epoch == self.backend.epoch())
+    }
+    fn begin_tail(&mut self) {
+        self.tail = Some(PendingTail {
+            epoch: self.backend.epoch(),
+            next_auto: None,
+        });
+    }
+    fn cancel_pending_next(&mut self) {
+        if let Some(tail) = self.tail.as_mut() {
+            tail.next_auto = None;
+        }
+    }
+    pub(super) fn append_tail(&mut self, seq: u64, tracks: Vec<Track>, done: bool) {
+        if !self.queue_seq.current(seq) || !self.tail_loading() || self.queue.is_empty() {
+            return;
+        }
+        let advance = self.tail.as_mut().and_then(|t| t.next_auto.take());
+        if done {
+            self.tail = None;
+        }
+        Rc::make_mut(&mut self.queue).extend(tracks);
+        if let Some(auto) = advance {
+            self.next_track(auto);
+        }
+    }
     pub(super) fn reset_queue_tail(&mut self) {
+        self.tail = None;
         self.backend.cancel_tail();
         self.queue_seq.advance();
         self.prepared = None;
@@ -62,6 +96,7 @@ impl App {
         self.shuffle = shuffle;
         self.play_track(tracks[0].clone(), tracks, 0);
         if let Some(rest) = tail {
+            self.begin_tail();
             self.backend.queue_tail(self.queue_seq.0, rest);
         }
     }
@@ -99,6 +134,7 @@ impl App {
     }
 
     pub(super) fn start_current(&mut self) {
+        self.cancel_pending_next();
         self.cancel_card_play();
         self.radio_seq.advance();
         if self.queue.is_empty() {
@@ -180,6 +216,9 @@ impl App {
     }
 
     pub(super) fn prefetch_next(&mut self) {
+        if self.tail_loading() && self.queue_pos + 1 >= self.queue.len() {
+            return;
+        }
         // Avoid keeping a second CDM alive for 45s on a predictable transition.
         if !self.shuffle && self.queue.len() > 1 && self.repeat != Repeat::One {
             let next = self
@@ -268,6 +307,27 @@ impl App {
             self.start_current();
             return;
         }
+        // A temporary end is not a wrap point. Coalesce Next until a playable
+        // successor arrives. A later automatic tick must not overwrite manual intent.
+        if self.tail_loading() {
+            let available = if self.shuffle {
+                self.queue
+                    .iter()
+                    .enumerate()
+                    .any(|(i, t)| i != self.queue_pos && !self.is_disliked(t.id))
+            } else {
+                self.queue
+                    .iter()
+                    .skip(self.queue_pos + 1)
+                    .any(|t| !self.is_disliked(t.id))
+            };
+            if !available {
+                if let Some(tail) = self.tail.as_mut() {
+                    tail.next_auto = Some(auto && tail.next_auto.unwrap_or(true));
+                }
+                return;
+            }
+        }
         if self.shuffle {
             let prefetched = self.prepared.as_ref().and_then(|(id, _)| {
                 self.queue
@@ -319,6 +379,7 @@ impl App {
     }
 
     pub(super) fn prev_track(&mut self) {
+        self.cancel_pending_next();
         if self.queue.is_empty() {
             return;
         }
@@ -335,6 +396,7 @@ impl App {
     }
 
     pub(super) fn toggle_play(&mut self) {
+        self.cancel_pending_next();
         self.cancel_card_play();
         if self.player.loading {
             return;
@@ -360,6 +422,7 @@ impl App {
     }
 
     pub(super) fn media_pause(&mut self) {
+        self.cancel_pending_next();
         if self.player.loading {
             return;
         }
@@ -369,6 +432,7 @@ impl App {
     }
 
     pub(super) fn seek_to(&mut self, seconds: f64) {
+        self.cancel_pending_next();
         if !self.audio.is_active() || !seconds.is_finite() {
             return;
         }
@@ -408,4 +472,54 @@ fn radio_is_invalidated_by_later_playback() {
     assert!(g.current(b));
     g.advance();
     assert!(!g.current(b));
+}
+
+#[test]
+fn next_awaits_delayed_playlist_and_ignores_stale_batches() {
+    use crate::model::{Media, Transcoding, TranscodingFormat};
+    let song = |id| Track {
+        id,
+        title: format!("test{id}"),
+        media: Some(Media {
+            transcodings: vec![Transcoding {
+                format: TranscodingFormat {
+                    protocol: "progressive".into(),
+                    mime_type: "audio/mpeg".into(),
+                },
+                ..Default::default()
+            }],
+        }),
+        ..Default::default()
+    };
+    let (root, _ctx, mut app) = super::lifecycle::ui_fixture();
+    app.repeat = Repeat::Off;
+    app.shuffle = false;
+    // Local fixture bytes prevent any network request. No audio decoding is needed.
+    for id in 1..=3 {
+        std::fs::write(app.paths.audio.join(song(id).cache_key()), [0u8; 2048]).unwrap();
+    }
+    for auto in [false, true] {
+        app.reset_queue_tail();
+        app.queue = Rc::new(vec![song(1)]);
+        app.queue_pos = 0;
+        app.player.track = Some(Rc::new(song(1)));
+        app.player.loading = false;
+        app.begin_tail();
+        let seq = app.queue_seq.0;
+        app.next_track(auto);
+        assert!(app.current_is(1) && !app.player.loading);
+        app.append_tail(seq - 1, vec![song(3)], true);
+        assert_eq!(app.queue.len(), 1);
+        app.append_tail(seq, vec![song(2), song(3)], true);
+        assert!(app.current_is(2) && app.queue_pos == 1 && !app.tail_loading());
+    }
+    app.queue_pos = 2;
+    app.begin_tail();
+    app.next_track(false);
+    app.media_pause();
+    app.append_tail(app.queue_seq.0, vec![], true);
+    assert_eq!(app.queue_pos, 2);
+    assert!(!app.tail_loading());
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
 }

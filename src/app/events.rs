@@ -397,17 +397,14 @@ impl App {
                 }
                 AppEvent::TailFailed(seq) => {
                     if self.queue_seq.current(seq) {
+                        self.tail = None;
                         self.toast(
                             "Не удалось загрузить продолжение плейлиста",
                             ToastKind::Error,
                         );
                     }
                 }
-                AppEvent::QueueTail(seq, tracks) => {
-                    if self.queue_seq.current(seq) && !self.queue.is_empty() {
-                        Rc::make_mut(&mut self.queue).extend(tracks);
-                    }
-                }
+                AppEvent::QueueTail(seq, tracks, done) => self.append_tail(seq, tracks, done),
                 AppEvent::Playlist(requested, true, result) => {
                     if matches!(self.route, Route::Playlists | Route::Search)
                         && self

@@ -177,7 +177,7 @@ pub enum AppEvent {
     },
     Playlist(u64, bool, Result<Playlist, String>),
     TailFailed(u64),
-    QueueTail(u64, Vec<Track>),
+    QueueTail(u64, Vec<Track>, bool),
     TrackReady {
         seq: u64,
         id: u64,
@@ -555,8 +555,10 @@ impl Backend {
                     break;
                 }
                 chunk.retain(Track::is_playable);
-                if !chunk.is_empty() {
-                    tx.send(AppEvent::QueueTail(seq, chunk));
+                // An unavailable final batch still terminates a pending Next.
+                let done = remaining.as_slice().is_empty();
+                if done || !chunk.is_empty() {
+                    tx.send(AppEvent::QueueTail(seq, chunk, done));
                 }
             }
         });

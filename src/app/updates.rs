@@ -135,6 +135,7 @@ impl App {
             ctx.request_repaint_after(next - now);
         }
         if self.updates.ready.is_some()
+            && !self.tail_loading()
             && !self.player.loading
             && self.profile.is_none()
             && !self.settings_open

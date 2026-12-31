@@ -12,7 +12,9 @@ mod search;
 pub(in crate::app) mod settings;
 mod showcase;
 mod subscriptions;
+mod surprise;
 mod tracks;
+pub(super) use surprise::Surprise;
 mod waveform;
 use super::*;
 use crate::icons;
@@ -654,6 +656,7 @@ impl App {
                 if self.panel_draft.is_some() {
                     ui.disable();
                 }
+                self.surprise.background(ui);
                 let reveal = self.now_reveal(ui);
                 // Keep the original route underneath during both directions of the slide.
                 if reveal < 1. {

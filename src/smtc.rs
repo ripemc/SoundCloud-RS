@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Foundation::{TimeSpan, TypedEventHandler, Uri};
+use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Media::{
     MediaPlaybackStatus, MediaPlaybackType, MusicDisplayProperties,
     PlaybackPositionChangeRequestedEventArgs, SystemMediaTransportControls,
@@ -230,17 +230,8 @@ impl MediaControls {
             let _ = self.music.SetAlbumArtist(&artist);
             let _ = self.music.SetAlbumTitle(&empty);
             self.cover_url = track.cover_url.map(str::to_owned);
-            if let Some(url) = track.cover_url {
-                // Set an immediate URI-based preview when Windows can fetch it;
-                // the backend fetch below replaces it with bytes loaded through
-                // the app's own proxy/mirror path.
-                if let Ok(uri) = Uri::CreateUri(&HSTRING::from(url))
-                    && let Ok(stream) = RandomAccessStreamReference::CreateFromUri(&uri)
-                {
-                    let _ = self.updater.SetThumbnail(&stream);
-                }
-                cover_request = Some(url.to_string());
-            }
+            // Windows receives only a local stream after the application fetches the cover.
+            cover_request = self.cover_url.clone();
             let ticks = duration_ticks(track.duration);
             let _ = self.timeline.SetStartTime(TimeSpan { Duration: 0 });
             let _ = self.timeline.SetMinSeekTime(TimeSpan { Duration: 0 });
@@ -339,6 +330,15 @@ fn duration_ticks(duration: Duration) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_stream_contains_local_artwork() -> windows::core::Result<()> {
+        let bytes = include_bytes!("../assets/icon.png");
+        let reference = stream_reference_from_bytes(bytes)?;
+        let stream = reference.OpenReadAsync()?.join()?;
+        assert_eq!(stream.Size()?, bytes.len() as u64);
+        Ok(())
+    }
 
     #[test]
     fn duration_ticks_use_100ns_units() {
