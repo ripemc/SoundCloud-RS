@@ -331,6 +331,15 @@ impl App {
                 let pos = egui::pos2(x, y + offset);
                 let galley = elided_galley(ui, text, font, color, max);
                 let bounds = Rect::from_min_size(pos, galley.size());
+                if galley.elided && key == "title" {
+                    tracks::title_tip(
+                        ui,
+                        id.id.with(("hero-title", t.id)),
+                        bounds,
+                        text,
+                        ui.rect_contains_pointer(bounds),
+                    );
+                }
                 let mut tint = color;
                 if let Some(route) = route {
                     let link = ui
@@ -812,16 +821,21 @@ impl App {
                                 t.title(),
                                 theme::semibold(12.),
                                 color,
-                                r.width() - 33.,
+                                r.width()
+                                    - 33.
+                                    - tracks::play_count(
+                                        ui,
+                                        t,
+                                        r.right_center() - egui::vec2(3., 0.),
+                                    ),
                             );
-                            ui.painter().galley(
-                                r.left_center() + egui::vec2(24., -g.size().y * 0.5),
-                                g,
-                                color,
-                            );
-                            if resp
+                            let pos = r.left_center() + egui::vec2(24., -g.size().y * 0.5);
+                            let open = self.row_title(ui, t, resp.id, pos, &g);
+                            ui.painter().galley(pos, g, color);
+                            if open {
+                                self.navigate(Route::Track(t.id));
+                            } else if resp
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(t.title())
                                 .clicked()
                             {
                                 self.activate_row(t, tracks, i);

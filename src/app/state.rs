@@ -148,6 +148,7 @@ pub(super) struct PlaylistView {
 }
 
 pub(super) struct UserView {
+    pub(super) links: Vec<crate::model::ArtistLink>,
     pub(super) user: User,
     pub(super) data: Option<Rc<UserProfileData>>,
     pub(super) loading: bool,

@@ -196,6 +196,7 @@ impl App {
             Route::ArtistTracks(_, _) => self.more_artist_tracks(),
             Route::User(user) => {
                 self.user_view = Some(UserView {
+                    links: Vec::new(),
                     user: user.clone(),
                     data: None,
                     loading: true,

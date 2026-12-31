@@ -125,11 +125,20 @@ impl App {
                                             .font(theme::semibold(14.0)),
                                     )
                                     .truncate()
+                                    .show_tooltip_when_elided(false)
                                     .sense(Sense::click())
                                     .layout_in_ui(ui);
-                                    let title_resp = title_resp
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text("Открыть трек");
+                                    let title_resp =
+                                        title_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if title_galley.elided {
+                                        tracks::title_tip(
+                                            ui,
+                                            title_resp.id.with(t.id),
+                                            title_resp.rect,
+                                            t.title(),
+                                            title_resp.hovered(),
+                                        );
+                                    }
                                     let title_color = if title_resp.hovered() {
                                         theme::ACCENT_SOFT
                                     } else {

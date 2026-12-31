@@ -51,6 +51,7 @@ impl Layout {
         );
         job.wrap.max_rows = 3;
         job.wrap.overflow_character = Some('…');
+        let full = title;
         let title = ui.fonts_mut(|f| f.layout_job(job));
         let artist = elided_galley(
             ui,
@@ -62,6 +63,16 @@ impl Layout {
         let height = title.size().y + 14. + artist.size().y;
         let pos = self.text.left_center() + egui::vec2(offset * 34., -height * 0.5);
         let byline = pos + egui::vec2(0., title.size().y + 14.);
+        if title.elided {
+            let rect = Rect::from_min_size(pos, title.size());
+            tracks::title_tip(
+                ui,
+                Id::unique("now-full-title"),
+                rect,
+                full,
+                ui.rect_contains_pointer(rect),
+            );
+        }
         ui.painter().galley(pos, title, theme::TEXT);
         ui.painter().galley(byline, artist, theme::MUTED);
     }

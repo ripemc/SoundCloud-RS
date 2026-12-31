@@ -301,6 +301,9 @@ impl App {
 
         let text_left = cover.right() + 12.0;
         let text_right = rect.right() - 52.0;
+        let artist_width = text_right
+            - text_left
+            - play_count(ui, track, egui::pos2(text_right, rect.top() + 33.5));
         let clip = Rect::from_min_max(
             egui::pos2(text_left, rect.top() + 4.0),
             egui::pos2(text_right, rect.bottom() - 3.0),
@@ -317,17 +320,18 @@ impl App {
             },
             text_right - text_left,
         );
-        painter.galley(
-            egui::pos2(text_left, rect.top() + 16.5 - title_galley.size().y * 0.5),
-            title_galley,
-            theme::TEXT,
-        );
+        let title_pos = egui::pos2(text_left, rect.top() + 16.5 - title_galley.size().y * 0.5);
+        if self.row_title(ui, track, resp.id, title_pos, &title_galley) {
+            self.navigate(Route::Track(track.id));
+            return;
+        }
+        painter.galley(title_pos, title_galley, theme::TEXT);
         let artist_galley = elided_galley(
             ui,
             track.artist(),
             FontId::new(11.5, egui::FontFamily::Proportional),
             theme::MUTED,
-            text_right - text_left,
+            artist_width,
         );
         let artist_rect = Rect::from_min_size(
             egui::pos2(text_left, rect.top() + 33.5 - artist_galley.size().y * 0.5),
@@ -348,7 +352,7 @@ impl App {
                 track.artist(),
                 FontId::new(11.5, egui::FontFamily::Proportional),
                 theme::ACCENT_SOFT,
-                text_right - text_left,
+                artist_width,
             );
             painter.galley(
                 egui::pos2(text_left, rect.top() + 33.5 - artist_galley.size().y * 0.5),
@@ -539,16 +543,14 @@ impl App {
             egui::pos2(text_right, rect.bottom() - 5.0),
         );
         let painter = ui.painter().with_clip_rect(clip);
-        let mut stats = String::new();
-        if matches!(self.route, Route::Search | Route::MyTracks) {
-            if let Some(n) = track.playback_count {
-                stats = format!("▶ {}", format_count(n));
-            }
-            if matches!(self.route, Route::MyTracks)
-                && let Some(n) = track.likes_count
-            {
-                stats.push_str(&format!("   ♥ {}", format_count(n)));
-            }
+        let mut stats = track
+            .playback_count
+            .map(|n| format!("▶ {}", format_count(n)))
+            .unwrap_or_default();
+        if matches!(self.route, Route::MyTracks)
+            && let Some(n) = track.likes_count
+        {
+            stats.push_str(&format!("   ♥ {}", format_count(n)));
         }
         let offset = if stats.is_empty() {
             0.
@@ -573,14 +575,15 @@ impl App {
             },
             text_right - text_left,
         );
-        painter.galley(
-            egui::pos2(
-                text_left,
-                rect.top() + 20.0 - offset - title_galley.size().y * 0.5,
-            ),
-            title_galley,
-            theme::TEXT,
+        let title_pos = egui::pos2(
+            text_left,
+            rect.top() + 20.0 - offset - title_galley.size().y * 0.5,
         );
+        if self.row_title(ui, track, resp.id, title_pos, &title_galley) {
+            self.navigate(Route::Track(track.id));
+            return;
+        }
+        painter.galley(title_pos, title_galley, theme::TEXT);
         let artist_galley = elided_galley(
             ui,
             track.artist(),
@@ -922,4 +925,153 @@ fn same_row_keeps_queue_until_playback_stops() {
     assert!(reuse_playback(true, false, true));
     assert!(!reuse_playback(true, false, false));
     assert!(!reuse_playback(false, true, false));
+}
+
+pub(super) fn play_count(ui: &Ui, track: &Track, right: egui::Pos2) -> f32 {
+    let Some(n) = track.playback_count else {
+        return 0.;
+    };
+    let label = format!("▶ {}", format_count(n));
+    ui.painter()
+        .text(
+            right,
+            Align2::RIGHT_CENTER,
+            label,
+            FontId::proportional(10.5),
+            theme::MUTED,
+        )
+        .width()
+        + 9.
+}
+
+impl App {
+    pub(super) fn row_title(
+        &self,
+        ui: &Ui,
+        track: &Track,
+        id: Id,
+        pos: egui::Pos2,
+        g: &egui::Galley,
+    ) -> bool {
+        let rect = Rect::from_min_size(pos, g.size());
+        let active = self.current_is(track.id) && self.playing() && !self.player.loading;
+        title_hit(
+            ui,
+            id.with(("title", track.id)),
+            rect,
+            track.title(),
+            g.elided,
+            active,
+        )
+    }
+}
+fn title_hit(ui: &Ui, id: Id, rect: Rect, title: &str, elided: bool, active: bool) -> bool {
+    if elided {
+        title_tip(ui, id, rect, title, ui.rect_contains_pointer(rect));
+    }
+    if !active {
+        return false;
+    }
+    let link = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if link.hovered() {
+        ui.painter().line_segment(
+            [rect.left_bottom(), rect.right_bottom()],
+            Stroke::new(1., theme::ACCENT_SOFT),
+        );
+    }
+    link.clicked()
+}
+
+pub(super) fn title_tip(ui: &Ui, id: Id, rect: Rect, title: &str, hover: bool) {
+    let ctx = ui.ctx();
+    let t = ctx.animate_bool_with_time(id.with("full-title"), hover, 0.19);
+    if t <= 0. {
+        return;
+    }
+    let t = t * t * (3. - 2. * t);
+    let bounds = ctx.content_rect().shrink(10.);
+    let mut p = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        id.with("full-text"),
+    ));
+    p.set_opacity(t);
+    let g = p.layout(
+        theme::display_text(title),
+        theme::semibold(14.),
+        theme::TEXT,
+        (bounds.width() - 24.).clamp(1., 520.),
+    );
+    let size = g.size() + egui::vec2(24., 16.);
+    let x = rect
+        .left()
+        .clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left()));
+    let gap = 4. + 5. * t;
+    let y = if rect.top() - size.y - gap >= bounds.top() {
+        rect.top() - size.y - gap
+    } else {
+        rect.bottom() + gap
+    };
+    let card = Rect::from_min_size(egui::pos2(x, y), size);
+    p.rect_filled(card, 10., theme::SURFACE_2);
+    p.rect_stroke(
+        card,
+        10.,
+        Stroke::new(1., theme::BORDER),
+        egui::StrokeKind::Inside,
+    );
+    p.galley(card.min + egui::vec2(12., 8.), g, theme::TEXT);
+}
+
+#[test]
+fn title_hover_preserves_row_click_unless_playing() {
+    for active in [true, false] {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let full = "Long title ".repeat(18);
+        let mut clicked = (false, false);
+        let mut shown = false;
+        for pressed in [None, None, Some(true), Some(false)] {
+            let pos = egui::pos2(150., 115.);
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(920., 500.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let r = Rect::from_min_size(egui::pos2(100., 100.), egui::vec2(640., 58.));
+                    let row = ui.interact(r, Id::unique("row"), Sense::click());
+                    clicked.0 |= row.clicked();
+                    clicked.1 |= title_hit(
+                        ui,
+                        row.id.with("name"),
+                        Rect::from_min_size(r.min, egui::vec2(180., 22.)),
+                        &full,
+                        true,
+                        active,
+                    );
+                },
+            );
+            shown |= out
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==full));
+        }
+        assert!(shown);
+        assert_eq!(clicked, (!active, active));
+    }
 }

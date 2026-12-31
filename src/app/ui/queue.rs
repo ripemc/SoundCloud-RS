@@ -84,25 +84,40 @@ impl App {
                                     (),
                                 );
                                 self.draw_cover_at(ui, cover, t.cover_url(), 6);
-                                ui.painter().text(
-                                    egui::pos2(cover.right() + 10.0, rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    theme::display_text(t.title()),
+                                let right = rect.right_center() - egui::vec2(10., 0.);
+                                let count = tracks::play_count(ui, t, right);
+                                let width = right.x - count - cover.right() - 22.;
+                                let color = if i == current {
+                                    theme::ACCENT_SOFT
+                                } else {
+                                    theme::TEXT
+                                };
+                                let title = elided_galley(
+                                    ui,
+                                    t.title(),
                                     theme::semibold(12.5),
-                                    if i == current {
-                                        theme::ACCENT_SOFT
-                                    } else {
-                                        theme::TEXT
-                                    },
+                                    color,
+                                    width,
                                 );
-                                ui.painter().text(
-                                    egui::pos2(rect.right() - 10.0, rect.center().y),
-                                    Align2::RIGHT_CENTER,
-                                    theme::display_text(t.artist()),
-                                    FontId::new(10.5, egui::FontFamily::Proportional),
+                                let pos = egui::pos2(cover.right() + 10., rect.top() + 7.);
+                                let open = self.row_title(ui, t, resp.id, pos, &title);
+                                ui.painter().galley(pos, title, color);
+                                let artist = elided_galley(
+                                    ui,
+                                    t.artist(),
+                                    FontId::proportional(10.5),
+                                    theme::MUTED,
+                                    width,
+                                );
+                                ui.painter().galley(
+                                    pos + egui::vec2(0., 18.),
+                                    artist,
                                     theme::MUTED,
                                 );
-                                if resp.clicked() {
+                                if open {
+                                    self.navigate(Route::Track(t.id));
+                                    close = true;
+                                } else if resp.clicked() {
                                     play_index = Some(i);
                                 }
                             }

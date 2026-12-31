@@ -130,3 +130,7 @@ fn only_track_links() {
         assert!(!track_link(url));
     }
 }
+
+pub(crate) fn open_artist_link(link: &crate::model::ArtistLink) -> bool {
+    matches!(link.url.scheme(), "http" | "https") && open_url(link.url.as_str())
+}

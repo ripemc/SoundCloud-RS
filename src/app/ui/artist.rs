@@ -53,6 +53,7 @@ impl App {
                 ),
                 _ => {
                     self.user_view = Some(UserView {
+                        links: Vec::new(),
                         user: user.clone(),
                         data: None,
                         loading: true,
@@ -73,6 +74,7 @@ impl App {
             if data.is_none() {
                 if self.error_state(ui, &e, Some("Повторить")) {
                     self.user_view = Some(UserView {
+                        links: Vec::new(),
                         user: user.clone(),
                         data: None,
                         loading: true,
@@ -364,9 +366,28 @@ impl App {
             Stroke::new(1.0, theme::BORDER),
         );
 
+        let links = self
+            .user_view
+            .as_ref()
+            .filter(|v| v.user.id == user.id)
+            .map_or(&[][..], |v| v.links.as_slice());
+        let link_width = if links.is_empty() {
+            0.
+        } else {
+            (width * 0.22).clamp(110., 200.).min((width - 535.).max(0.))
+        };
+        if link_width > 0. {
+            let area = Rect::from_min_max(
+                egui::pos2(rect.right() - link_width - 18., rect.top() + text_top),
+                rect.right_bottom() - egui::vec2(16., 12.),
+            );
+            if artist_links(ui, area, links, user.id) {
+                self.toast("Не удалось открыть ссылку", ToastKind::Error);
+            }
+        }
         let text_rect = Rect::from_min_max(
             egui::pos2(avatar_rect.right() + 22.0, rect.top() + text_top),
-            egui::pos2(rect.right() - 24.0, rect.bottom() - 12.0),
+            egui::pos2(rect.right() - 24.0 - link_width, rect.bottom() - 12.0),
         );
         let first_track = profile.latest.first().or(profile.popular.first());
         let context_tracks = if profile.latest.is_empty() {
@@ -791,17 +812,21 @@ impl App {
                                 track.title(),
                                 FontId::proportional(13.0),
                                 color,
-                                inner_w - 30.0,
+                                inner_w
+                                    - 30.0
+                                    - tracks::play_count(
+                                        ui,
+                                        track,
+                                        row_rect.right_center() - egui::vec2(4., 0.),
+                                    ),
                             );
-                            ui.painter().galley(
-                                egui::pos2(
-                                    row_rect.left() + 25.0,
-                                    row_rect.center().y - title_galley.size().y * 0.5,
-                                ),
-                                title_galley,
-                                color,
-                            );
-                            if row_resp.clicked() {
+                            let pos = row_rect.left_center()
+                                + egui::vec2(25., -title_galley.size().y * 0.5);
+                            let open = self.row_title(ui, track, row_resp.id, pos, &title_galley);
+                            ui.painter().galley(pos, title_galley, color);
+                            if open {
+                                self.navigate(Route::Track(track.id));
+                            } else if row_resp.clicked() {
                                 self.activate_row(track, &p.tracks, index);
                             }
                         }
@@ -831,4 +856,85 @@ impl App {
                 });
             });
     }
+}
+
+fn link_icon(url: &url::Url) -> &'static str {
+    match url
+        .host_str()
+        .unwrap_or_default()
+        .trim_start_matches("www.")
+    {
+        "vk.com" | "vk.ru" | "m.vk.com" => "ᴠᴋ",
+        "instagram.com" => "\u{e2d0}",
+        "t.me" | "telegram.me" => "\u{e5bc}",
+        "youtube.com" | "youtu.be" => "\u{e4fc}",
+        "twitter.com" | "x.com" => "\u{e4ba}",
+        "facebook.com" => "\u{e226}",
+        "open.spotify.com" | "spotify.com" => "\u{e66e}",
+        "tiktok.com" => "\u{eaf2}",
+        "discord.com" | "discord.gg" => "\u{e61a}",
+        "twitch.tv" => "\u{e5ce}",
+        "soundcloud.com" => "\u{e8de}",
+        _ => "\u{e288}",
+    }
+}
+fn artist_links(ui: &mut Ui, area: Rect, links: &[crate::model::ArtistLink], id: u64) -> bool {
+    let mut failed = false;
+    let mut list = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(area)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    list.set_clip_rect(area.intersect(ui.clip_rect()));
+    ScrollArea::vertical()
+        .id_salt(("artist-links", id))
+        .max_height(area.height())
+        .show(&mut list, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.;
+            for link in links {
+                let (r, resp) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 23.), Sense::click());
+                if !ui.is_rect_visible(r) {
+                    continue;
+                }
+                let color = if resp.hovered() {
+                    theme::ACCENT_SOFT
+                } else {
+                    theme::TEXT
+                };
+                let icon = link_icon(&link.url);
+                let font = if icon == "ᴠᴋ" {
+                    theme::bold(12.)
+                } else {
+                    FontId::proportional(17.)
+                };
+                ui.painter().text(
+                    r.left_center() + egui::vec2(10., 0.),
+                    Align2::CENTER_CENTER,
+                    icon,
+                    font,
+                    if resp.hovered() { color } else { theme::MUTED },
+                );
+                let g = elided_galley(
+                    ui,
+                    &link.label,
+                    theme::semibold(12.),
+                    color,
+                    r.width() - 30.,
+                );
+                ui.painter().galley(
+                    r.left_center() + egui::vec2(29., -g.size().y * 0.5),
+                    g,
+                    color,
+                );
+                if resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(link.url.as_str())
+                    .clicked()
+                {
+                    failed = !crate::shell::open_artist_link(link);
+                }
+            }
+        });
+    failed
 }

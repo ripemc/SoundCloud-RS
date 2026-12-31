@@ -151,6 +151,7 @@ pub enum AppEvent {
         append: bool,
         result: Result<Collection<Track>, String>,
     },
+    ArtistLinks(u64, Vec<crate::model::ArtistLink>),
     UserProfile {
         user_id: u64,
         result: Result<UserProfileData, String>,
@@ -612,6 +613,14 @@ impl Backend {
         let api = self.api.session_snapshot();
         let tx = self.sink.clone();
         let user_id = user.id;
+        // Links are optional. Never delay the profile on a missing or slow response.
+        let links_api = api.clone();
+        let links_tx = tx.clone();
+        self.rt.spawn(async move {
+            if let Ok(links) = links_api.artist_links(user_id).await {
+                links_tx.send(AppEvent::ArtistLinks(user_id, links));
+            }
+        });
         self.rt.spawn(async move {
             let result: Result<UserProfileData> = async {
                 let fresh = api.user(user_id).await.unwrap_or(user);

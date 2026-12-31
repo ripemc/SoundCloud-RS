@@ -242,6 +242,11 @@ impl App {
                         self.artist_tracks.apply(append, result);
                     }
                 }
+                AppEvent::ArtistLinks(id, links) => {
+                    if let Some(view) = self.user_view.as_mut().filter(|v| v.user.id == id) {
+                        view.links = links;
+                    }
+                }
                 AppEvent::UserProfile { user_id, result } => {
                     let current = matches!(&self.route, Route::User(u) if u.id == user_id);
                     if current {
@@ -817,6 +822,7 @@ fn accept_event(current: u64, epoch: u64, event: &AppEvent) -> bool {
                 | AppEvent::SubscriptionReleases(_)
                 | AppEvent::Radio { .. }
                 | AppEvent::ArtistTracks { .. }
+                | AppEvent::ArtistLinks(..)
                 | AppEvent::UserProfile { .. }
                 | AppEvent::TailFailed(..)
                 | AppEvent::QueueTail(..)

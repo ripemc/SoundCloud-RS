@@ -642,3 +642,67 @@ fn playlist_counts() {
         assert_eq!(p.stats(), format!("{n} {word} · ♥ 3"));
     }
 }
+
+#[derive(Debug, Clone)]
+pub struct ArtistLink {
+    pub url: url::Url,
+    pub label: String,
+}
+impl ArtistLink {
+    pub fn parse(data: serde_json::Value) -> Vec<Self> {
+        let mut links = Vec::new();
+        for row in data.as_array().into_iter().flatten() {
+            let Some(raw) = row["url"].as_str() else {
+                continue;
+            };
+            if raw.len() > 2048
+                || raw
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+            {
+                continue;
+            }
+            let Ok(url) = url::Url::parse(raw) else {
+                continue;
+            };
+            if !matches!(url.scheme(), "http" | "https")
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.domain().is_none()
+            {
+                continue;
+            }
+            if links.iter().any(|l: &Self| l.url == url) {
+                continue;
+            }
+            let host = url
+                .host_str()
+                .unwrap_or_default()
+                .trim_start_matches("www.");
+            let label = row["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(host)
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(96)
+                .collect();
+            links.push(Self { url, label });
+        }
+        links
+    }
+}
+#[test]
+fn artist_links_preserve_order_and_reject_invalid_targets() {
+    let links = ArtistLink::parse(serde_json::json!([
+        {"url":"http://instagram.com/demo","title":"inst"},
+        {"url":"javascript:alert(1)"},{"url":"file:///a"},{"url":"https://artist@fake.example/"},
+        {"url":"https://vk.com/demo","title":null},{"url":"https://vk.com/demo"},
+        {"url":"https://t.me/demo","title":"тг"},{}
+    ]));
+    assert_eq!(
+        links.iter().map(|l| l.label.as_str()).collect::<Vec<_>>(),
+        ["inst", "vk.com", "тг"]
+    );
+}

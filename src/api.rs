@@ -744,6 +744,13 @@ impl ApiClient {
         Ok(())
     }
 
+    pub async fn artist_links(&self, id: u64) -> Result<Vec<crate::model::ArtistLink>> {
+        let path = format!("/users/soundcloud:users:{id}/web-profiles");
+        Ok(crate::model::ArtistLink::parse(
+            self.get_json(&path, &[]).await?,
+        ))
+    }
+
     pub async fn user(&self, id: u64) -> Result<User> {
         self.get_json(&format!("/users/{id}"), &[]).await
     }
@@ -1561,4 +1568,13 @@ async fn route_change_interrupts_a_stalled_read() {
             .unwrap()
             .is_err()
     );
+}
+
+#[tokio::test]
+#[ignore = "reads public artist links only"]
+async fn public_artist_links() {
+    let api = ApiClient::new(crate::client_id::FALLBACK_CLIENT_ID.into(), false, None).unwrap();
+    let links = api.artist_links(193).await.unwrap();
+    assert!(!links.is_empty());
+    assert!(links.iter().all(|l| !l.label.is_empty()));
 }
