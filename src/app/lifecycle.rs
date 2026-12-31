@@ -382,6 +382,53 @@ fn home_scroll_and_player_overlay_preserve_visible_tracks() {
 }
 
 #[test]
+fn play_circle_stays_at_window_center() {
+    let (root, ctx, mut app) = ui_fixture();
+    for width in [920., 1101., 1280., 1920.] {
+        for active in [false, true] {
+            app.player.track = active.then(|| {
+                Rc::new(Track {
+                    id: 42,
+                    duration: Some(40_000_000),
+                    ..Default::default()
+                })
+            });
+            app.player.position = 39_999.;
+            for left in [false, true] {
+                app.settings.comments_left = left;
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 600.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        app.draw_player(ui);
+                    },
+                );
+                output.textures_delta.clear();
+                let x = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Circle(c) if c.radius == 19. => Some(c.center.x),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(
+                    (x - width * 0.5).abs() <= 0.5,
+                    "{width} {x} {active} {left}"
+                );
+            }
+        }
+    }
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn waveform_lifts_controls_and_keeps_seek_linear() {
     let (root, ctx, mut app) = ui_fixture();
     app.settings.player_height = 80.;

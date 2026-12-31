@@ -379,6 +379,8 @@ impl App {
                 theme::SURFACE_2
             },
         );
+        let compact = row.width() < 120.;
+        let padding = if compact { 7. } else { 11. };
         let mut job = egui::text::LayoutJob::simple(
             theme::display_text(&label),
             theme::semibold(12.),
@@ -387,12 +389,12 @@ impl App {
             } else {
                 theme::MUTED
             },
-            (row.width() - 36.).max(1.),
+            (row.width() - if compact { 2. * padding } else { 36. }).max(1.),
         );
         job.wrap.max_rows = 2;
         job.wrap.overflow_character = Some('…');
         let g = ui.fonts_mut(|f| f.layout_job(job));
-        let origin = row.left_center() + egui::vec2(11., -g.size().y * 0.5);
+        let origin = row.left_center() + egui::vec2(padding, -g.size().y * 0.5);
         let over_name = comment.is_some_and(|c| {
             c.user.as_ref().is_some_and(|a| a.id != 0)
                 && ui.input(|i| i.pointer.hover_pos()).is_some_and(|pos| {
@@ -403,13 +405,15 @@ impl App {
         });
         p.with_clip_rect(row.intersect(ui.clip_rect()))
             .galley(origin, g, theme::TEXT);
-        p.text(
-            row.right_center() - egui::vec2(13., 0.),
-            Align2::CENTER_CENTER,
-            icons::CARET_RIGHT,
-            FontId::proportional(14.),
-            theme::ACCENT,
-        );
+        if !compact {
+            p.text(
+                row.right_center() - egui::vec2(13., 0.),
+                Align2::CENTER_CENTER,
+                icons::CARET_RIGHT,
+                FontId::proportional(14.),
+                theme::ACCENT,
+            );
+        }
         if over_name {
             if hit.clicked()
                 && let Some(user) = comment.and_then(Comment::profile)

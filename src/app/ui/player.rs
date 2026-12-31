@@ -78,14 +78,9 @@ impl App {
                 if has_track && player_background(panel_ui, bounds) {
                     self.now.open = !self.now.open;
                 }
-                let (side_w, center_x, caption) =
-                    player_regions(group_w, self.settings.comments_left, has_track);
+                let (side_w, caption) = player_regions(group_w, self.settings.comments_left);
                 let title_w = (side_w - 158.0).clamp(42.0, 200.0);
                 let left_rect = Rect::from_min_size(egui::pos2(gx, top), Vec2::new(side_w, h));
-                let center_rect = Rect::from_center_size(
-                    egui::pos2(gx + center_x, top + h * 0.5),
-                    Vec2::new(300., h),
-                );
                 let right_rect = Rect::from_min_size(
                     egui::pos2(gx + group_w - side_w, top),
                     Vec2::new(side_w, h),
@@ -256,13 +251,10 @@ impl App {
 
                 // Center: everything (times and transport) sits exactly on the axis.
                 // Fixed-width time columns mean changing digits never move anything.
-                let axis = center_rect.center().y;
-
-                let time_w = 42.0;
-                let controls_w = 300.;
+                let axis = top + h * 0.5;
                 let transport_rect = Rect::from_center_size(
-                    egui::pos2(center_rect.center().x, axis),
-                    Vec2::new(controls_w, 38.0),
+                    egui::pos2(bar.center().x, axis),
+                    Vec2::new(TRANSPORT_WIDTH, 38.0),
                 );
                 let dur = self
                     .player
@@ -271,27 +263,34 @@ impl App {
                     .map(|t| t.duration())
                     .unwrap_or_default();
                 let shown = self.player.seek_drag.unwrap_or(self.player.position);
+                if has_track {
+                    for (pos, align, time) in [
+                        (
+                            transport_rect.left_center() - egui::vec2(8., 0.),
+                            Align2::RIGHT_CENTER,
+                            Duration::from_secs_f64(shown),
+                        ),
+                        (
+                            transport_rect.right_center() + egui::vec2(8., 0.),
+                            Align2::LEFT_CENTER,
+                            dur,
+                        ),
+                    ] {
+                        ui.painter().text(
+                            pos,
+                            align,
+                            format_duration(time),
+                            FontId::proportional(10.5),
+                            theme::MUTED,
+                        );
+                    }
+                }
                 ui.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(transport_rect)
                         .layout(Layout::left_to_right(Align::Center)),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 8.;
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(time_w, 20.0),
-                            Layout::right_to_left(Align::Center),
-                            |ui| {
-                                if has_track {
-                                    ui.label(
-                                        RichText::new(format_duration(Duration::from_secs_f64(
-                                            shown,
-                                        )))
-                                        .size(10.5)
-                                        .color(theme::MUTED),
-                                    );
-                                }
-                            },
-                        );
                         if icon_button(
                             ui,
                             icons::SHUFFLE,
@@ -384,19 +383,6 @@ impl App {
                             };
                             self.reset_prefetch();
                         }
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(time_w, 20.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                if has_track {
-                                    ui.label(
-                                        RichText::new(format_duration(dur))
-                                            .size(10.5)
-                                            .color(theme::MUTED),
-                                    );
-                                }
-                            },
-                        );
                     },
                 );
                 if has_track {
@@ -612,45 +598,33 @@ fn volume_expansion_fits_beside_queue() {
     }
 }
 
-fn player_regions(w: f32, left: bool, active: bool) -> (f32, f32, Rect) {
+// Two icon buttons and two gaps on each side of Play. Timestamps are painted
+// outside this row so even hour-long sets cannot change its layout.
+const TRANSPORT_WIDTH: f32 = 38. + 2. * (29. + 32. + 16.);
+const HALF_CONTROLS: f32 = TRANSPORT_WIDTH * 0.5 + 8. + 42.;
+
+fn player_regions(w: f32, left: bool) -> (f32, Rect) {
     let side = (206. + (w - 894.).max(0.) * 0.21).min(300.);
-    let gap = 8.;
-    let width = (w - 2. * side - 300. - 3. * gap)
-        .min(158. + (w - 894.).max(0.) * 0.26)
-        .min(360.);
-    let shift = if active {
-        (side + width + 2. * gap + 150. - w * 0.5).max(0.)
-    } else {
-        0.
-    };
-    let center = w * 0.5 + if left { shift } else { -shift };
-    let space = (if left { center } else { w - center }) - 150. - side - 2. * gap;
-    let width = space.min(490.).max(0.);
-    let x = if left {
-        center - 150. - gap - width
-    } else {
-        center + 150. + gap
-    };
+    let gap = 6.;
+    let offset = HALF_CONTROLS + gap;
+    let width = (w * 0.5 - offset - side - gap).clamp(0., 490.);
+    let x = w * 0.5 + if left { -offset - width } else { offset };
     (
         side,
-        center,
         Rect::from_min_size(egui::pos2(x, 0.), egui::vec2(width, 44.)),
     )
 }
+
 #[test]
 fn comments_clear_both_controls_and_expand() {
     for w in [894., 1024., 1280., 1600., 2400.] {
-        for left in [false, true] {
-            let (side, c, r) = player_regions(w, left, true);
-            assert!(r.width() > 120. && r.left() >= side && r.right() <= w - side);
-            assert!(if left {
-                r.right() < c - 150.
-            } else {
-                r.left() > c + 150.
-            });
-            assert!(c - 150. >= side && c + 150. <= w - side);
-            assert!(volume_widths(side - 34.).1 > 0.);
-        }
+        let (side, left) = player_regions(w, true);
+        let (_, right) = player_regions(w, false);
+        assert!(left.width() >= 83. && left.left() >= side && right.right() <= w - side);
+        assert!((left.right() + right.left() - w).abs() < 0.01);
+        assert!(left.right() < w * 0.5 - HALF_CONTROLS);
+        assert!(right.left() > w * 0.5 + HALF_CONTROLS);
+        assert!(volume_widths(side - 34.).1 > 0.);
     }
 }
 
